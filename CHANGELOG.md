@@ -22,6 +22,8 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- `tilesets query --help` now says which values the API rejects. No flag
+  is added or removed.
 - The telemetry event of a command that uses no token, such as `--version`,
   now reports the token kind and account an API command would use. Output
   and exit codes are unchanged.

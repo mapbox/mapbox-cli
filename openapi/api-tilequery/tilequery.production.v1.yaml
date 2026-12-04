@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Mapbox Tilequery API
+  title: Tilequery API
   version: 1.0.0
   description: |
     API for querying vector or rasterarray tilesets by lon/lat and returning GeoJSON features.
@@ -30,7 +30,8 @@ paths:
       - name: tilesets
         in: path
         required: true
-        description: Comma-separated tileset ids in the form `{owner}.{tileset}`.
+        description: Comma-separated tileset ids in the form `{owner}.{tileset}`, up to 25. All tilesets
+          in a request must be the same type (vector or rasterarray).
         schema:
           type: string
           example: mapbox.mapbox-streets-v8,mapbox.mapbox-terrain-v2
@@ -63,7 +64,8 @@ paths:
       - name: radius
         in: query
         required: false
-        description: Search radius in meters. Must be a positive number.
+        description: Search radius in meters. Must be a positive number. `0` (the default) returns only
+          features that contain the queried point. A value that isn't a number returns `422`.
         schema:
           type: number
           format: double
@@ -73,6 +75,7 @@ paths:
         in: query
         required: false
         description: Max number of vector features to return (1-50). Ignored for rasterarray tilesets.
+          A value that isn't a number between 1 and 50 returns `422`.
         schema:
           type: integer
           minimum: 1
@@ -81,7 +84,7 @@ paths:
       - name: geometry
         in: query
         required: false
-        description: Limit results to features of this geometry type.
+        description: Limit results to features of this geometry type. Any other value returns `422`.
         schema:
           type: string
           enum:
@@ -106,21 +109,24 @@ paths:
       - name: dedupe
         in: query
         required: false
-        description: Deduplicate features by layer and geometry (vector only).
+        description: Deduplicate features by layer and geometry (vector only). `true` (the default) deduplicates;
+          any other value turns deduplication off.
         schema:
           type: boolean
           default: true
       - name: language
         in: query
         required: false
-        description: BCP-47 language code (vector only). Comma-separated list is validated.
+        description: BCP-47 language code (vector only). A comma-separated list is accepted. An invalid
+          value returns `400`.
         schema:
           type: string
           example: en
       - name: worldview
         in: query
         required: false
-        description: ISO 3166-1 alpha-2 worldview (vector only). Comma-separated list accepted.
+        description: ISO 3166-1 alpha-2 worldview (vector only). A comma-separated list is accepted, but
+          only the first value is used. An invalid value returns `400`.
         schema:
           type: string
           example: US
@@ -201,17 +207,64 @@ paths:
                           zoom: 6
                           units: m
         '400':
-          $ref: '#/components/responses/ErrorResponse'
+          description: More than 25 tilesets, tilesets of different types (vector and rasterarray) in
+            one request, or an invalid `language` or `worldview`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Cannot mix tilesets of different types
         '401':
-          $ref: '#/components/responses/ErrorResponse'
+          description: The access token is missing or invalid, or doesn't have access to a private tileset
+            in the request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Not Authorized - Invalid Token
+        '402':
+          description: The account doesn't have access to a premium tileset in the request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Not Authorized - Contact sales to access premium tilesets
         '404':
-          $ref: '#/components/responses/ErrorResponse'
+          description: A tileset in the request doesn't exist, or a rasterarray tileset has no tiles at
+            the requested coordinates.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Tileset "mapbox.example" does not exist
         '422':
-          $ref: '#/components/responses/ErrorResponse'
+          description: Invalid `lon`, `lat`, `radius`, `limit` or `geometry`, or a tileset that can't
+            be queried.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: 'Invalid lon value: -190'
         '429':
-          $ref: '#/components/responses/ErrorResponse'
+          description: The rate limit was exceeded, or the upstream Vector Tiles or Raster Arrays API
+            rate limit was hit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
-          $ref: '#/components/responses/ErrorResponse'
+          description: Internal error. The message is always `Internal Server Error`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Internal Server Error
       x-mapbox-cli-command:
       - tilesets
       - query
@@ -221,34 +274,14 @@ components:
       type: apiKey
       in: query
       name: access_token
-  responses:
-    ErrorResponse:
-      description: Error response.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          examples:
-            invalid-lon:
-              value:
-                message: 'Invalid lon value: -190'
-            not-found:
-              value:
-                message: Tileset not found
   schemas:
     Error:
       type: object
+      description: Error response body.
       properties:
         message:
           type: string
-        status:
-          type: integer
-        errors:
-          type: array
-          items:
-            type: string
-        code:
-          type: string
+          description: A description of the error.
       required:
       - message
       additionalProperties: true

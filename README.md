@@ -544,6 +544,13 @@ used.
 `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` are all honored, so
 a CLI behind a corporate proxy needs no configuration of its own.
 
+A proxy that inspects TLS signs each site's certificate with your company's
+own CA. The CLI trusts the system certificate store as well as its bundled
+roots, so a CA your IT team installed there works as it does in a browser.
+Where it isn't installed, such as in a container, set `SSL_CERT_FILE` to a
+PEM file holding it. That file replaces the system store, not the bundled
+roots.
+
 Two things are easy to lose an afternoon to:
 
 - **`HTTP_PROXY` alone does not carry Mapbox requests.** Every Mapbox base

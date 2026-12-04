@@ -218,13 +218,6 @@ components:
       schema:
         type: string
   responses:
-    BadRequest:
-      description: The request was malformed — for example, the token string was supplied where a token
-        ID was expected.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
     Unauthorized:
       description: The access token is missing or invalid.
       content:
@@ -309,93 +302,6 @@ components:
       - usage
       - client
       - scopes
-    TemporaryToken:
-      type: object
-      description: A newly created temporary (`tk`) token.
-      properties:
-        token:
-          type: string
-          description: The temporary token string. Its metadata is embedded in the token.
-          example: tk.eyJ1IjoibWFwYm94IiwiZXhwIjoxNDcz.ZepsWvpjTMlpePE4IQBs0g
-        issued_at:
-          type: string
-          format: date-time
-          description: The date and time the token was issued.
-        expires:
-          type: string
-          format: date-time
-          description: The date and time the token expires.
-        expires_in:
-          type: integer
-          description: The number of seconds until the token expires.
-          example: 3600
-      required:
-      - token
-      - issued_at
-      - expires
-      - expires_in
-    CreateTokenRequest:
-      type: object
-      description: The request body for creating a permanent public (`pk`) or secret (`sk`) token.
-      properties:
-        note:
-          type: string
-          maxLength: 128
-          description: A human-readable description of the token.
-        scopes:
-          type: array
-          description: The scopes to grant the token. Every requested scope must also be present on the
-            authorizing token.
-          items:
-            type: string
-        allowedUrls:
-          type: array
-          description: The URLs to restrict the token to (maximum 100).
-          items:
-            type: string
-      additionalProperties: false
-      required:
-      - scopes
-    CreateTemporaryTokenRequest:
-      type: object
-      description: The request body for creating a temporary (`tk`) token.
-      properties:
-        expires:
-          type: string
-          format: date-time
-          description: The date and time the token should expire, as an ISO 8601 timestamp. Must be in
-            the future and no more than one hour from now.
-        scopes:
-          type: array
-          description: The scopes to grant the token. Every requested scope must also be present on the
-            authorizing token.
-          items:
-            type: string
-      additionalProperties: false
-      required:
-      - expires
-      - scopes
-    UpdateTokenRequest:
-      type: object
-      description: The request body for updating a token. Only the fields supplied are changed.
-      properties:
-        note:
-          type: string
-          maxLength: 128
-          description: A new human-readable description for the token.
-        scopes:
-          type: array
-          description: The new set of scopes for the token. Every scope must also be present on the authorizing
-            token.
-          items:
-            type: string
-        allowedUrls:
-          type: array
-          description: The new set of URLs to restrict the token to (maximum 100). Set to `null` to remove
-            the URL restriction.
-          nullable: true
-          items:
-            type: string
     TokenValidationResult:
       type: object
       description: The result of validating a token.

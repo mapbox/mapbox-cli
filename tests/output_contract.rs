@@ -632,10 +632,19 @@ fn subcommand_help_is_compact_and_about_the_command() {
             text.starts_with("Query one or more tilesets at a coordinate"),
             "{args:?} lost its long description: {text}"
         );
+        // The option's row is its line plus the lines its description wraps
+        // onto. The long layout put the notes after a blank line instead.
+        let mut lines = text.lines().skip_while(|line| !line.contains("--geometry"));
+        let first = lines.next().unwrap_or_default();
+        let row: Vec<&str> =
+            std::iter::once(first)
+                .chain(lines.take_while(|line| {
+                    !line.trim().is_empty() && !line.trim_start().starts_with('-')
+                }))
+                .collect();
         assert!(
-            text.lines()
-                .any(|line| line.contains("--geometry") && line.contains("[possible values:")),
-            "{args:?} should keep notes on the option's line: {text}"
+            row.join(" ").contains("[possible values:"),
+            "{args:?} should keep notes in the option's row: {text}"
         );
         assert!(
             !text.contains("--token <TOKEN>") && !text.contains("Authentication:"),

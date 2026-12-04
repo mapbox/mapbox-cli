@@ -640,3 +640,21 @@ fn every_copy_of_the_repository_url_agrees() {
         );
     }
 }
+
+/// Behind a TLS-inspecting proxy the only root that verifies is the one IT
+/// installed in the system store, and with the bundled roots alone every
+/// request failed `UnknownIssuer`. Dropping either feature still builds.
+#[test]
+fn reqwest_trusts_bundled_and_system_roots() {
+    let manifest =
+        std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+            .expect("read Cargo.toml");
+    let reqwest = &manifest[manifest.find("\nreqwest = ").expect("a reqwest dependency")..];
+    let features = &reqwest[..reqwest.find(']').expect("reqwest's feature list")];
+    for feature in ["\"rustls-tls\"", "\"rustls-tls-native-roots\""] {
+        assert!(
+            features.contains(feature),
+            "reqwest no longer enables {feature}: {features}"
+        );
+    }
+}

@@ -22,6 +22,11 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- Requests trust the system certificate store as well as the bundled roots,
+  so the CLI works behind a TLS-inspecting proxy whose CA is installed on the
+  machine. Before, every request there, `mapbox auth login` included, failed
+  with `invalid peer certificate: UnknownIssuer`. `SSL_CERT_FILE` and
+  `SSL_CERT_DIR` are read in place of the system store when set.
 - The telemetry event of a command that uses no token, such as `--version`,
   now reports the token kind and account an API command would use. Output
   and exit codes are unchanged.

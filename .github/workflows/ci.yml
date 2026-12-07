@@ -5,8 +5,9 @@ name: CI
 # automation live elsewhere, on infrastructure this repository does not have —
 # nothing here needs it.
 #
-# Everything runs on every PR: this is one crate on three runners, and a
-# check nobody remembers to ask for is a check that does not run.
+# Everything runs on every PR: this is one crate on three runners, plus the
+# release targets those three do not build, and a check nobody remembers to
+# ask for is a check that does not run.
 on:
   push:
     branches: [main]
@@ -112,6 +113,84 @@ jobs:
       - name: Source the completion scripts in real shells
         shell: bash
         run: sh scripts/test-completion.sh
+
+  # The release targets `build` does not cover. That job runs on the three
+  # runners' host triples, and only two of those ship: the Linux binaries are
+  # musl, built with cargo-zigbuild, and Intel macOS and Arm Windows are
+  # released too. A change that breaks only one of those (a C dependency zig
+  # cannot compile, a `cfg` arm nothing else reaches) would otherwise surface
+  # on a release build, after the merge.
+  #
+  # Each row builds the way the release does: the same triple, the same
+  # builder, and `--locked`. Where the runner can execute what it built, the
+  # row runs the tests as well, so the musl binaries are tested natively on
+  # both architectures. Intel macOS is cross-compiled on Apple silicon, as the
+  # release does it, and only built.
+  release-targets:
+    name: release target (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+            builder: cargo-zigbuild
+            test: true
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            builder: cargo-zigbuild
+            test: true
+          - target: x86_64-apple-darwin
+            runner: macos-15
+            builder: cargo
+            test: false
+          - target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+            builder: cargo
+            test: true
+    runs-on: ${{ matrix.runner }}
+    # Uncached builds of one target, plus the tests on most rows: longer than a
+    # `build` leg, so the tripwire there is set higher here.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      # As in the build job: install exactly the pinned toolchain, plus the
+      # target's standard library, which is what the install has to be told.
+      - name: Read the pinned toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          echo "toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -1)" >>"$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.toolchain.outputs.toolchain }}
+          targets: ${{ matrix.target }}
+
+      # zig supplies the musl sysroot, the C compiler and the linker, so no
+      # musl-tools or cross toolchain is installed. The same two packages the
+      # release installs, in a virtualenv because Ubuntu 24.04's system Python
+      # refuses a bare `pip install`. The venv goes on PATH so that its
+      # `python3` is the one cargo-zigbuild runs `-m ziglang` with.
+      - name: Install cargo-zigbuild
+        if: matrix.builder == 'cargo-zigbuild'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zigbuild"
+          "$RUNNER_TEMP/zigbuild/bin/pip" install --quiet cargo-zigbuild ziglang
+          echo "$RUNNER_TEMP/zigbuild/bin" >>"$GITHUB_PATH"
+
+      - name: Build
+        shell: bash
+        run: ${{ matrix.builder }} build --locked --target ${{ matrix.target }}
+
+      - name: Test
+        if: matrix.test
+        shell: bash
+        run: ${{ matrix.builder }} test --locked --target ${{ matrix.target }}
 
   # Which `commands search` queries a PR fixed and broke, against its base,
   # written to the job summary. It reports and never fails: the floors that

@@ -22,6 +22,10 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- `mapbox auth login` now also asks for the `datasources:list` and
+  `datasources:read` scopes, which reading datasources and most Tilesets
+  API v2 calls require. Log in again to get them; existing logins keep
+  working as before.
 - The telemetry event of a command that uses no token, such as `--version`,
   now reports the token kind and account an API command would use. Output
   and exit codes are unchanged.

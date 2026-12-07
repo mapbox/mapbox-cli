@@ -72,6 +72,11 @@ pub(crate) const VALIDATION_ENDPOINT: &str = "https://api.mapbox.com/tokens/v2";
 // missing scope.
 // `user-feedback:write` (`feedback create`) became registrable on 2026-10-06
 // (mapbox/api-accounts#2152); before that, registration silently dropped it.
+// `datasources:list` and `datasources:read` became registrable on 2026-11-24
+// (mapbox/api-accounts#2285). Tilesets API v2 needs `datasources:read` too,
+// for every call but listing and validating a recipe. `datasources:write` is
+// still dropped, so writing to a datasource needs a token from outside the
+// login.
 const DEFAULT_SCOPES_LIST: &[&str] = &[
     "styles:tiles",
     "styles:read",
@@ -91,6 +96,8 @@ const DEFAULT_SCOPES_LIST: &[&str] = &[
     "statistics:read",
     "styles:download",
     "user-feedback:write",
+    "datasources:list",
+    "datasources:read",
 ];
 
 /// [`DEFAULT_SCOPES_LIST`], space-joined the way the OAuth `scope` parameter
@@ -2402,6 +2409,9 @@ mod tests {
             "statistics:read",
             "styles:download",
             "user-feedback:write",
+            // `datasources` reads, and most Tilesets API v2 calls.
+            "datasources:list",
+            "datasources:read",
         ] {
             assert!(requested.contains(&needed), "{needed} is not requested");
         }
@@ -2409,6 +2419,9 @@ mod tests {
         for unavailable in [
             "tokens:write",
             "fonts:metadata",
+            // Left out of the registration allowlist on purpose
+            // (mapbox/api-accounts#2285). Move it to `needed` once it's added.
+            "datasources:write",
             // Registrable, and deliberately not asked for: the only command
             // that needed it unlocks a style for deletion, and is withheld.
             // A scope no command uses is a capability handed out for free.

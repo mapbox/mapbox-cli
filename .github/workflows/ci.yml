@@ -159,6 +159,12 @@ jobs:
 
       # As in the build job: install exactly the pinned toolchain, plus the
       # target's standard library, which is what the install has to be told.
+      #
+      # The components too, although nothing here formats or lints. They are
+      # in `rust-toolchain.toml`, so a toolchain installed without them is one
+      # rustup completes on first use, and cargo-zigbuild's first use is
+      # several commands at once: two of them racing to install rustfmt fail
+      # the build with "detected conflict: 'bin/cargo-fmt'".
       - name: Read the pinned toolchain
         id: toolchain
         shell: bash
@@ -170,6 +176,7 @@ jobs:
         with:
           toolchain: ${{ steps.toolchain.outputs.toolchain }}
           targets: ${{ matrix.target }}
+          components: rustfmt, clippy
 
       # zig supplies the musl sysroot, the C compiler and the linker, so no
       # musl-tools or cross toolchain is installed. The same two packages the

@@ -139,6 +139,16 @@ nix = { version = "0.31", default-features = false, features = ["process", "sign
 # child. Already in the graph through tokio and others; the same version.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
+[target.'cfg(target_env = "musl")'.dependencies]
+# The global allocator on the Linux (musl) binaries only; src/main.rs has the
+# measurements. musl's `malloc` is slow even on one thread, and on a large
+# response it made the Linux build about 20% slower than a glibc one; with
+# mimalloc it is about twice as fast as before. A C library, compiled by the
+# `cc` crate, which goes against keeping C out of the graph (see `flate2`):
+# kept to musl, where the gain pays for it, and default features off, since
+# they are mimalloc's secure mode and debug checks.
+mimalloc = { version = "0.1", default-features = false }
+
 [dev-dependencies]
 # Integration tests build fake Mapbox tokens; same crate the CLI already uses.
 base64 = "0.22"

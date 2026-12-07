@@ -571,7 +571,250 @@ paths:
       x-mapbox-cli-command:
       - datasources
       - delete-branch
+  /db/v1/datasources/{owner}/{id}/uploads:
+    post:
+      operationId: initUploadV3
+      x-mapbox-docs-examples:
+      - example-id: start-multipart
+        title: Upload a GeoJSON file in one request
+        request:
+          owner: my-account
+          id: earthquakes
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+          type: multipart
+      - example-id: upload-geojson
+        title: Upload a GeoJSON file in one request
+        request:
+          owner: my-account
+          id: earthquakes
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      summary: Start an upload
+      description: |
+        Starts an upload and returns an `upload_id`.
+
+        `type` selects the transport, and `operation` defines what to do with the data.
+
+        The default `type=singlepart` sends the whole file as this request's body
+        and queues it for ingest straight away; there is no part upload or commit
+        step. Use `type=multipart` for files larger than 300 MB: it creates a session
+        that is filled and committed by later requests.
+
+        The input format is read from the upload's first bytes: a `singlepart` body
+        or the first `multipart` part that is GeoJSON or line-delimited GeoJSON is
+        read as GeoJSON, and anything else goes to the generic reader, which handles
+        common geospatial formats (GeoJSON, KML, GPX, FlatGeobuf, etc.).
+
+        Gzip-compressed GeoJSON and line-delimited GeoJSON are accepted for
+        `singlepart` and `multipart` uploads. Gzip is detected from the data itself;
+        send the compressed bytes as they are. Gzip-compressed data that is not
+        GeoJSON is rejected with `422`.
+
+        `operation=overwrite` replaces the branch contents.
+
+        Uploads are asynchronous: the response returns as soon as the work is
+        queued. Poll `GET .../uploads/{uploadId}` for the upload's status.
+
+        Requires the `datasources:write` scope.
+      tags:
+      - Uploads
+      security:
+      - MapboxAccessToken: []
+      parameters:
+      - $ref: '#/components/parameters/Owner'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/AccessToken'
+      - name: type
+        in: query
+        required: false
+        description: Upload transport. Defaults to `singlepart`.
+        schema:
+          $ref: '#/components/schemas/UploadTypeV3'
+      - name: operation
+        in: query
+        required: false
+        description: What to do with the uploaded data. Defaults to `append`.
+        schema:
+          $ref: '#/components/schemas/UploadOperation'
+      - $ref: '#/components/parameters/BranchQuery'
+      requestBody:
+        required: false
+        description: |
+          `type=singlepart` (the default) sends the file here, up to 300 MB; an
+          empty body is rejected. `multipart` sends data on the subsequent part
+          requests.
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: |
+            Upload session created (`type=multipart`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadV3'
+              examples:
+                start-multipart:
+                  value:
+                    upload_id: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                    owner: my-account
+                    id: earthquakes
+                    upload_type: multipart
+                    branch: main
+        '202':
+          description: Work queued and still in progress (`type=singlepart`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadV3'
+              examples:
+                upload-geojson:
+                  value:
+                    upload_id: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                    owner: my-account
+                    id: earthquakes
+                    upload_type: singlepart
+                    operation: append
+                    branch: main
+                    status: committed
+        '400':
+          description: |
+            Query validation failed. Possible causes:
+            - `operation=overwrite` combined with `base`.
+            - `base` is not a numeric version id (e.g. a branch name, or a literal
+              `undefined` from a client that interpolated a missing value).
+            - `base=0`, which is not a version id.
+            - `branch` breaks the rules on the `branch` parameter.
+            - An empty body, or one over 300 MB, for `type=singlepart`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: |
+            The request body failed format validation. Only returned for
+            `type=singlepart` uploads, where the body is sent with the request: it is
+            not a format this API can read, or a recognised format it cannot ingest.
+            Gzip-compressed data that is not GeoJSON or line-delimited GeoJSON is
+            also rejected, as is data that starts like gzip but does not decompress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                notParquet:
+                  summary: Not a format this API can read
+                  value:
+                    message: 'Invalid file format: expected Parquet file (PAR1 magic bytes not found)'
+                gzipNotGeojson:
+                  summary: Gzip that is not GeoJSON
+                  value:
+                    message: 'Unsupported file format: gzip is only supported for GeoJSON or line-delimited
+                      GeoJSON, detected text/csv'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-mapbox-cli-command:
+      - datasources
+      - upload-init
   /db/v1/datasources/{owner}/{id}/uploads/{uploadId}:
+    post:
+      operationId: uploadChunkV3
+      x-mapbox-docs-examples:
+      - example-id: upload-part
+        title: Upload a part of a multipart upload
+        request:
+          owner: my-account
+          id: earthquakes
+          uploadId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      summary: Upload a part
+      description: |
+        Streams one part of a `type=multipart` upload. Not used by `singlepart`
+        uploads.
+
+        Requires the `datasources:write` scope.
+      tags:
+      - Uploads
+      security:
+      - MapboxAccessToken: []
+      parameters:
+      - $ref: '#/components/parameters/Owner'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/UploadId'
+      - $ref: '#/components/parameters/AccessToken'
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Part accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadChunkV3'
+              examples:
+                upload-part:
+                  value:
+                    upload_id: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                    owner: my-account
+                    id: earthquakes
+        '400':
+          description: Part rejected (size limit, malformed Content-Length).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The upload is not accepting parts in its current status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            The uploaded data failed format validation: it is not a format this
+            API can read, it is a recognised format this API cannot ingest,
+            it is gzip-compressed data that is not GeoJSON or line-delimited
+            GeoJSON, or it starts like gzip but does not decompress.
+            For `multipart` uploads only the first part is inspected; if it never
+            arrives, the assembled file is checked at commit instead.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                gzipNotGeojson:
+                  summary: Gzip that is not GeoJSON
+                  value:
+                    message: 'Unsupported file format: gzip is only supported for GeoJSON or line-delimited
+                      GeoJSON, detected text/csv'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-mapbox-cli-command:
+      - datasources
+      - upload-part
     get:
       operationId: getUploadV3
       x-mapbox-docs-examples:
@@ -632,6 +875,135 @@ paths:
       x-mapbox-cli-command:
       - datasources
       - upload-status
+  /db/v1/datasources/{owner}/{id}/uploads/{uploadId}/commit:
+    post:
+      operationId: commitUploadV3
+      x-mapbox-docs-examples:
+      - example-id: commit-upload
+        title: Commit a multipart upload with version metadata
+        request:
+          owner: my-account
+          id: earthquakes
+          uploadId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      summary: Commit an upload
+      description: |
+        Finalises the upload and queues ingestion. Not used by `singlepart`
+        uploads, which are committed by the request that starts them; committing
+        one returns `409`.
+
+        Asynchronous: returns `202` as soon as the work is queued. Poll
+        `GET .../uploads/{uploadId}` for the current state.
+
+        Requires the `datasources:write` scope.
+      tags:
+      - Uploads
+      security:
+      - MapboxAccessToken: []
+      parameters:
+      - $ref: '#/components/parameters/Owner'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/UploadId'
+      - $ref: '#/components/parameters/AccessToken'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommitUploadBody'
+            examples:
+              commit-upload:
+                summary: Commit with version metadata
+                value: {}
+      responses:
+        '200':
+          description: Ingestion had already reached a terminal status when the commit returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadStateV3'
+        '202':
+          description: Commit accepted; ingestion still in progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadStateV3'
+              examples:
+                commit-upload:
+                  value:
+                    upload_id: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                    owner: my-account
+                    id: earthquakes
+                    upload_type: multipart
+                    operation: append
+                    branch: main
+                    status: committed
+                    total_chunks: 1
+                    ingested_chunks: 0
+                    created_at: 2026-11-10 18:41:55+00:00
+                    updated_at: 2026-11-10 18:43:10+00:00
+        '400':
+          description: |
+            Request validation failed. Possible causes:
+            - The body has a key not defined by `CommitUploadBody`.
+            - `metadata` is not a JSON object, is nested more than 32 levels
+              deep, or exceeds 16 KiB when JSON-encoded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            The upload was already committed or has permanently failed. Always
+            returned for `singlepart` uploads, which are committed on upload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '415':
+          description: 'A commit body was sent without `Content-Type: application/json`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            The assembled file failed format validation. Only returned for a
+            `multipart` upload whose first part never arrived, so its file was
+            checked at commit instead: it is not a format this API can read, it is
+            a recognised format this API cannot ingest, it is gzip-compressed data
+            that is not GeoJSON or line-delimited GeoJSON, or it starts like gzip
+            but does not decompress. The upload is marked failed.
+
+            If the assembled file cannot be read for this check, the commit fails
+            with `500` and the upload is also marked failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unsupportedFormat:
+                  summary: Recognised but not ingestible
+                  value:
+                    message: 'Unsupported file format: a bare shapefile component'
+                gzipNotGeojson:
+                  summary: Gzip that is not GeoJSON
+                  value:
+                    message: 'Unsupported file format: gzip is only supported for GeoJSON or line-delimited
+                      GeoJSON, detected text/csv'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-mapbox-cli-command:
+      - datasources
+      - upload-commit
 components:
   securitySchemes:
     MapboxAccessToken:
@@ -666,6 +1038,19 @@ components:
       required: true
       description: |
         Branch name. Every datasource starts with a `main` branch.
+
+        1-64 lowercase letters, digits, hyphens, or underscores, with at least one
+        non-digit. Case-sensitive; names that don't match are rejected with `400`,
+        never normalised.
+      schema:
+        $ref: '#/components/schemas/BranchName'
+      example: staging
+    BranchQuery:
+      name: branch
+      in: query
+      required: false
+      description: |
+        Branch to write to. Defaults to `main`.
 
         1-64 lowercase letters, digits, hyphens, or underscores, with at least one
         non-digit. Case-sensitive; names that don't match are rejected with `400`,
@@ -798,6 +1183,58 @@ components:
       description: |
         - `append` — add the uploaded data to the branch.
         - `overwrite` — replace the branch contents. Cannot be combined with `base`.
+    UploadV3:
+      type: object
+      required:
+      - upload_id
+      - owner
+      - id
+      - upload_type
+      - branch
+      properties:
+        upload_id:
+          type: string
+          description: Identifier for this upload session.
+        owner:
+          type: string
+          example: my-account
+        id:
+          type: string
+          description: Name of the datasource.
+          example: earthquakes
+        upload_type:
+          $ref: '#/components/schemas/UploadTypeV3'
+        operation:
+          allOf:
+          - $ref: '#/components/schemas/UploadOperation'
+          description: Reported by `singlepart` uploads
+        branch:
+          type: string
+          example: main
+        version:
+          type: string
+          description: |
+            The version this upload produced. Present only once `status` is
+            `completed`, matching the `version` reported by the datasource and
+            version endpoints.
+          example: '799472732836488995'
+        status:
+          $ref: '#/components/schemas/UploadStatusEnum'
+    UploadChunkV3:
+      type: object
+      required:
+      - upload_id
+      - owner
+      - id
+      properties:
+        upload_id:
+          type: string
+        owner:
+          type: string
+          example: my-account
+        id:
+          type: string
+          example: earthquakes
     UploadStateV3:
       type: object
       required:
@@ -1197,6 +1634,10 @@ components:
           - 'null'
           minimum: 0
           description: Typical string length in characters for this field, or null if unset.
+    CommitUploadBody:
+      type: object
+      additionalProperties: false
+      properties: {}
     DetailStrategy:
       type: object
       additionalProperties: false

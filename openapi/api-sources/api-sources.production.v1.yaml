@@ -1,0 +1,1382 @@
+openapi: 3.1.0
+info:
+  title: Datasources API
+  version: 1.0.1
+  x-mapbox-docs-path: maps/datasources
+  x-mapbox-docs-products:
+  - Datasources API
+  x-mapbox-docs-description: Create datasources, upload geospatial data to them, and manage their versions
+    and branches with the Datasources API.
+  description: |
+    REST API for managing datasources and their uploads, with asynchronous ingestion
+    into Mapbox's data platform. Supports single-request (`singlepart`) and multipart uploads.
+
+    ## Authentication
+
+    All endpoints require a Mapbox access token passed as the `access_token` query
+    parameter. The authenticated user's identity must match the `{owner}` path
+    parameter.
+
+    ### Required scopes
+
+    Listing datasources requires the `datasources:list` scope, other read endpoints
+    (`GET`) require `datasources:read`, and write endpoints (`PUT`, `POST` and
+    `DELETE`) require `datasources:write`. Tokens without the required scope receive
+    a `403` response.
+
+    ## Upload lifecycle
+
+    1. **Create datasource**: `POST /db/v1/datasources/{owner}/{id}` provisions a
+       datasource table.
+    2. **Start upload**: `POST /db/v1/datasources/{owner}/{id}/uploads` creates an
+       upload and returns an `upload_id`.
+    3. **Upload parts**: `POST /db/v1/datasources/{owner}/{id}/uploads/{uploadId}`
+       streams one part per request (`type=multipart`).
+    4. **Commit**: `POST /db/v1/datasources/{owner}/{id}/uploads/{uploadId}/commit`
+       finalises the upload and queues asynchronous ingestion.
+    5. **Poll status**: `GET /db/v1/datasources/{owner}/{id}/uploads/{uploadId}`
+       returns the upload state until it reaches `completed`, `failed`, or `retry`.
+
+    For `singlepart` uploads, steps 3 and 4 are skipped: step 2 uploads and commits.
+
+    ## Error handling
+
+    All error responses return a JSON object with a `message` field. Errors with
+    HTTP status >= 500 always return `"Internal Server Error"` to avoid leaking
+    internal details. Errors with status < 500 return a descriptive message
+    crafted for public consumption.
+servers:
+- url: https://api.mapbox.com
+  description: Production
+tags:
+- name: Datasources
+  description: Datasource lifecycle management
+- name: Uploads
+  description: Upload session management and data ingestion
+paths:
+  /db/v1/datasources/{owner}:
+    get:
+      operationId: listDatasources
+      x-mapbox-docs-examples:
+      - example-id: list-datasources
+        title: List the datasources in an account
+        request:
+          owner: my-account
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      summary: List datasources
+      description: |
+        Returns a page of the datasources the account owns, in every state. An
+        account with no datasources returns an empty list.
+
+        Results are returned in a stable but unspecified order. Datasources created
+        or deleted while you are paging may or may not be included. When more
+        results exist, the response carries a `Link` header with `rel="next"`;
+        follow it until it is absent. The `start` value in that link is opaque and
+        short-lived: clients must not construct, parse, or store it.
+
+        Clients must ignore datasource fields they do not recognize; new fields
+        may be added.
+
+        Requires the `datasources:list` scope.
+      tags:
+      - Datasources
+      security:
+      - MapboxAccessToken: []
+      parameters:
+      - $ref: '#/components/parameters/Owner'
+      - $ref: '#/components/parameters/AccessToken'
+      - name: limit
+        in: query
+        required: false
+        description: Maximum number of datasources to return.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      - name: start
+        in: query
+        required: false
+        description: Opaque cursor taken from the previous page's `Link` header.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: A page of the datasources owned by the account.
+          headers:
+            Link:
+              description: '`<...>; rel="next"` pointing to the next page. Absent on the last page.'
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasourceList'
+              examples:
+                list-datasources:
+                  value:
+                    datasources:
+                    - owner: my-account
+                      id: earthquakes
+                    - owner: my-account
+                      id: parcels
+        '400':
+          description: Invalid `limit`, or a `start` cursor that is malformed or no longer valid. Restart
+            from the first page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          description: Query timed out.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      x-mapbox-cli-command:
+      - datasources
+      - list
+  /db/v1/datasources/{owner}/{id}:
+    get:
+      operationId: getDatasource
+      x-mapbox-docs-examples:
+      - example-id: get-datasource
+        title: Get a datasource
+        request:
+          owner: my-account
+          id: earthquakes
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      summary: Get datasource detail
+      description: |
+        Returns the datasource identity, display name, initial version, and public branches.
+
+        Requires the `datasources:read` scope.
+      tags:
+      - Datasources
+      security:
+      - MapboxAccessToken: []
+      parameters:
+      - $ref: '#/components/parameters/Owner'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/AccessToken'
+      responses:
+        '200':
+          description: Datasource detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasourceDetail'
+              examples:
+                get-datasource:
+                  value:
+                    owner: my-account
+                    id: earthquakes
+                    display_name: Earthquakes
+                    initial_version: '799472732836488995'
+                    branches:
+                    - name: main
+                      version: '799472732836490112'
+                    - name: staging
+                      version: '799472732836488995'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          description: Query timed out.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      x-mapbox-cli-command:
+      - datasources
+      - get
+    post:
+      operationId: createDatasourceV3
+      x-mapbox-docs-examples:
+      - example-id: create-datasource
+        title: Create a datasource with two typed fields
+        request:
+          owner: my-account
+          id: earthquakes
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      summary: Create a datasource
+      description: |
+        Provisions a new datasource table at this exact path. This is a
+        non-idempotent create: a second `POST` to the same `{owner}/{id}`
+        returns `409`.
+
+        The optional `fields` body field allows defining typed property
+        columns on the table at creation time, matching the `fields` key on
+        the version-detail read response. The optional
+        `display_name` body field sets the datasource's user-visible name;
+        to rename it afterward, use `PUT /db/v1/datasources/{owner}/{id}/properties`.
+
+        Requires the `datasources:write` scope.
+      tags:
+      - Datasources
+      security:
+      - MapboxAccessToken: []
+      parameters:
+      - $ref: '#/components/parameters/Owner'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/AccessToken'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDatasourceV3Body'
+            examples:
+              create-datasource:
+                summary: Create a datasource
+                value:
+                  display_name: Earthquakes
+                  fields:
+                  - name: magnitude
+                    type: double
+                  - name: place
+                    type: string
+              empty:
+                summary: No custom fields or display name
+                value: {}
+              withFieldsAndDisplayName:
+                summary: Custom typed columns and a display name
+                value:
+                  fields:
+                  - name: population
+                    type: double
+                  - name: name
+                    type: string
+                  - name: active
+                    type: boolean
+                  display_name: Example dataset
+      responses:
+        '201':
+          description: Datasource created successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateDatasourceV3Response'
+              examples:
+                create-datasource:
+                  value:
+                    id: earthquakes
+                    owner: my-account
+                    display_name: Earthquakes
+        '400':
+          description: |
+            Request body validation failed. Possible causes:
+            - The body has a key not defined by `CreateDatasourceV3Body`.
+            - A field in `fields` has an invalid `type` value.
+            - The `fields` array contains malformed entries.
+            - `display_name` is empty or exceeds 255 characters.
+            - `id` is invalid (empty, exceeds 64 characters, or contains
+              characters other than alphanumerics, hyphens, or underscores).
+            - `detail_strategy` is malformed: unknown keys, more than 20 rules,
+              a `when` over 256 characters, a zoom outside 0-30, or a literal
+              `maxzoom` below its `minzoom`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: A datasource already exists at this `{owner}/{id}`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-mapbox-cli-command:
+      - datasources
+      - create
+  /db/v1/datasources/{owner}/{id}/versions/{version}:
+    get:
+      operationId: getDatasourceVersion
+      x-mapbox-docs-examples:
+      - example-id: get-version
+        title: Get a datasource version
+        request:
+          owner: my-account
+          id: earthquakes
+          version: '799472732836490112'
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      summary: Get datasource version detail
+      description: |
+        Returns the datasource identity, display name, statistics, bounding
+        box, property fields, geometry types, creation time, parent version,
+        and opaque user metadata for one datasource version.
+
+        `version` must be a numeric version. Anything else, including
+        a branch name, returns 404; to read a branch's current version, use
+        `GET /db/v1/datasources/{owner}/{id}` and read `branches[].version`.
+
+        `version` in the response is always the version that was uploaded. If
+        maintenance superseded the upload, stats still come from the live
+        version while `version` stays the original. Versions created by
+        maintenance return 404.
+
+        Requires the `datasources:read` scope.
+      tags:
+      - Datasources
+      security:
+      - MapboxAccessToken: []
+      parameters:
+      - $ref: '#/components/parameters/Owner'
+      - $ref: '#/components/parameters/Id'
+      - name: version
+        in: path
+        required: true
+        description: Numeric version.
+        schema:
+          type: string
+          pattern: ^[0-9]{1,19}$
+        example: '799472732836488995'
+      - $ref: '#/components/parameters/AccessToken'
+      responses:
+        '200':
+          description: Datasource version detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasourceVersionDetail'
+              examples:
+                get-version:
+                  value:
+                    id: earthquakes
+                    owner: my-account
+                    display_name: Earthquakes
+                    version: '799472732836490112'
+                    parent_version: '799472732836488995'
+                    created_at: 2026-11-10 18:42:07+00:00
+                    geometry_types:
+                      Point: 12873
+                    memo: Nightly import
+                    feature_count: 12873
+                    total_size: 1843021
+                    fields:
+                    - name: magnitude
+                      type: double
+                      null_count: 0
+                      min: 2.5
+                      max: 7.8
+                      values: null
+                      values_truncated: null
+                      typical_length: null
+                    - name: place
+                      type: string
+                      null_count: 14
+                      min: null
+                      max: null
+                      values: null
+                      values_truncated: null
+                      typical_length: 32
+                    user_metadata:
+                      source: usgs-feed
+                    bbox:
+                    - -179.97
+                    - -62.5
+                    - 179.99
+                    - 71.4
+                    detail_strategy: null
+        '400':
+          description: Invalid query parameter.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          description: Query timed out.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      x-mapbox-cli-command:
+      - datasources
+      - get-version
+  /db/v1/datasources/{owner}/{id}/branches/{branch}:
+    put:
+      operationId: setDatasourceBranch
+      x-mapbox-docs-examples:
+      - example-id: set-branch
+        title: Point the staging branch at a version
+        request:
+          owner: my-account
+          id: earthquakes
+          branch: staging
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      summary: Point a branch at a version
+      description: |
+        Sets `{branch}` to point at the given `version`, creating the branch if
+        it does not already exist. The same request works for both cases, so a
+        repeated call with the same `version` is a no-op.
+
+        `version` is required. Without it, a request against an existing branch
+        would silently fast-forward it, and the result would depend on where
+        `main` happened to be when the write landed. To branch from a specific
+        point, read the source version first via
+        `GET /db/v1/datasources/{owner}/{id}`.
+
+        Requires the `datasources:write` scope.
+      tags:
+      - Datasources
+      security:
+      - MapboxAccessToken: []
+      parameters:
+      - $ref: '#/components/parameters/Owner'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Branch'
+      - $ref: '#/components/parameters/AccessToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetBranchBody'
+            examples:
+              set-branch:
+                summary: Point a branch at a version
+                value:
+                  version: '799472732836490112'
+              setBranch:
+                summary: Point a branch at a version
+                value:
+                  version: '799472732836488995'
+      responses:
+        '200':
+          description: Branch now points at the requested version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BranchResponse'
+              examples:
+                set-branch:
+                  value:
+                    owner: my-account
+                    id: earthquakes
+                    branch: staging
+                    version: '799472732836490112'
+        '400':
+          description: |
+            Request validation failed. Possible causes:
+            - `version` is missing or empty, or the body contains an unsupported key.
+            - The branch name breaks the rules on the `branch` parameter.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: The datasource or the requested `version` does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-mapbox-cli-command:
+      - datasources
+      - set-branch
+    delete:
+      operationId: deleteDatasourceBranch
+      x-mapbox-docs-examples:
+      - example-id: delete-branch
+        title: Delete the staging branch
+        request:
+          owner: my-account
+          id: earthquakes
+          branch: staging
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      summary: Delete a branch
+      description: |
+        Deletes `{branch}`. The `main` branch cannot be deleted and is rejected
+        with `409`.
+
+        Requires the `datasources:write` scope.
+      tags:
+      - Datasources
+      security:
+      - MapboxAccessToken: []
+      parameters:
+      - $ref: '#/components/parameters/Owner'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/Branch'
+      - $ref: '#/components/parameters/AccessToken'
+      responses:
+        '204':
+          description: Branch deleted.
+        '400':
+          description: |
+            The branch name breaks the rules on the `branch` parameter.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: The datasource or branch does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: The `main` branch cannot be deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-mapbox-cli-command:
+      - datasources
+      - delete-branch
+  /db/v1/datasources/{owner}/{id}/uploads/{uploadId}:
+    get:
+      operationId: getUploadV3
+      x-mapbox-docs-examples:
+      - example-id: get-upload
+        title: Get the status of a completed upload
+        request:
+          owner: my-account
+          id: earthquakes
+          uploadId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      summary: Get upload status
+      description: |
+        Returns the upload's current state. Poll this after an asynchronous commit
+        until `status` reaches `completed`, `failed`, or `retry`.
+
+        Requires the `datasources:read` scope.
+      tags:
+      - Uploads
+      security:
+      - MapboxAccessToken: []
+      parameters:
+      - $ref: '#/components/parameters/Owner'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/UploadId'
+      - $ref: '#/components/parameters/AccessToken'
+      responses:
+        '200':
+          description: Upload state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadStateV3'
+              examples:
+                get-upload:
+                  value:
+                    upload_id: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                    owner: my-account
+                    id: earthquakes
+                    upload_type: singlepart
+                    operation: append
+                    branch: main
+                    version: '799472732836490112'
+                    status: completed
+                    total_chunks: 1
+                    ingested_chunks: 1
+                    created_at: 2026-11-10 18:41:55+00:00
+                    updated_at: 2026-11-10 18:42:07+00:00
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-mapbox-cli-command:
+      - datasources
+      - upload-status
+components:
+  securitySchemes:
+    MapboxAccessToken:
+      type: apiKey
+      name: access_token
+      in: query
+      description: |
+        Mapbox access token. The token's owner identity must match the
+        `{owner}` path parameter.
+  parameters:
+    Owner:
+      name: owner
+      in: path
+      required: true
+      description: |
+        Mapbox account identifier. Must match the identity of the
+        authenticated access token.
+      schema:
+        type: string
+      example: my-account
+    Id:
+      name: id
+      in: path
+      required: true
+      description: Name of the datasource.
+      schema:
+        type: string
+      example: earthquakes
+    Branch:
+      name: branch
+      in: path
+      required: true
+      description: |
+        Branch name. Every datasource starts with a `main` branch.
+
+        1-64 lowercase letters, digits, hyphens, or underscores, with at least one
+        non-digit. Case-sensitive; names that don't match are rejected with `400`,
+        never normalised.
+      schema:
+        $ref: '#/components/schemas/BranchName'
+      example: staging
+    UploadId:
+      name: uploadId
+      in: path
+      required: true
+      description: Upload session identifier (UUID) returned by the init upload endpoint.
+      schema:
+        type: string
+        format: uuid
+      example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    AccessToken:
+      name: access_token
+      in: query
+      required: true
+      description: Mapbox access token for authentication.
+      schema:
+        type: string
+  schemas:
+    UploadTypeV3:
+      type: string
+      enum:
+      - singlepart
+      - multipart
+      default: singlepart
+      description: |
+        Upload transport.
+        - `singlepart` — The whole file is sent with the request that starts the
+          upload and ingested without a commit step.
+        - `multipart` — Resumable multi-part upload with explicit commit.
+    BranchName:
+      type: string
+      description: Lowercase letters, digits, hyphens, or underscores, with at least one non-digit (an
+        all-digit name would be read as a version id). Case-sensitive; names that don't match are rejected,
+        never normalised.
+      minLength: 1
+      maxLength: 64
+      pattern: ^(?=.*[a-z_-])[a-z0-9_-]+$
+      example: staging
+    UploadStatusEnum:
+      type: string
+      enum:
+      - processing
+      - committed
+      - completed
+      - failed
+      - retry
+      description: |
+        Upload lifecycle status.
+        - `processing` — Upload session created; parts may still be uploading.
+        - `committed` — Upload finalised; async ingestion in progress.
+        - `completed` — All data successfully ingested.
+        - `failed` — Unrecoverable ingestion error.
+        - `retry` — Retryable ingestion error (e.g. a transient 5xx from the ingestion pipeline).
+          Settled, not retried automatically — re-submit the upload to try again.
+    PropsFieldType:
+      type: string
+      enum:
+      - boolean
+      - double
+      - long
+      - string
+      - list<boolean>
+      - list<double>
+      - list<long>
+      - list<string>
+      description: Data type for a custom property column. A `list<T>` value declares a single-level list
+        of the given scalar type; nested lists are not supported.
+    CreateDatasourceV3Body:
+      type: object
+      additionalProperties: false
+      properties:
+        fields:
+          type: array
+          description: |
+            Optional list of typed property columns to define on the
+            datasource table at creation time. Named `fields` to match the
+            `fields` key on the version-detail read response.
+          items:
+            $ref: '#/components/schemas/PropsField'
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: User-visible datasource name, set at creation. Any script is allowed; control characters
+            and bidirectional controls are replaced with underscores. Rename afterward via `PUT /db/v1/datasources/{owner}/{id}/properties`.
+        detail_strategy:
+          $ref: '#/components/schemas/DetailStrategy'
+          description: |
+            Optional, immutable rule set controlling feature visibility across
+            zoom ranges (see DetailStrategy). Can only be set at creation and
+            cannot be changed afterward. A well-formed value can still be
+            rejected if it references a property that doesn't exist on this
+            datasource.
+    SetBranchBody:
+      type: object
+      required:
+      - version
+      additionalProperties: false
+      properties:
+        version:
+          type: string
+          pattern: ^[0-9]{1,19}$
+          description: Numeric version the branch should point at. Branch names are rejected.
+          example: '799472732836488995'
+    PropsField:
+      type: object
+      required:
+      - name
+      - type
+      properties:
+        name:
+          type: string
+          description: Column name.
+          example: population
+        type:
+          $ref: '#/components/schemas/PropsFieldType'
+      additionalProperties: false
+    UploadOperation:
+      type: string
+      enum:
+      - append
+      - overwrite
+      default: append
+      description: |
+        - `append` — add the uploaded data to the branch.
+        - `overwrite` — replace the branch contents. Cannot be combined with `base`.
+    UploadStateV3:
+      type: object
+      required:
+      - upload_id
+      - owner
+      - id
+      - status
+      properties:
+        upload_id:
+          type: string
+        owner:
+          type: string
+          example: my-account
+        id:
+          type: string
+          example: earthquakes
+        upload_type:
+          $ref: '#/components/schemas/UploadTypeV3'
+        operation:
+          allOf:
+          - $ref: '#/components/schemas/UploadOperation'
+          description: |
+            The `operation` sent when the upload was started.
+        branch:
+          type: string
+          example: main
+        version:
+          type: string
+          description: |
+            The version this upload produced. Present only once `status` is
+            `completed`, matching the `version` reported by the datasource and
+            version endpoints. The `base` sent when starting the upload is not
+            echoed back.
+          example: '799472732836488995'
+        status:
+          $ref: '#/components/schemas/UploadStatusEnum'
+        total_chunks:
+          type: integer
+        ingested_chunks:
+          type: integer
+        created_at:
+          type: string
+        updated_at:
+          type: string
+        error:
+          type: string
+          description: Present when `status` is `failed` or `retry`.
+        warnings:
+          $ref: '#/components/schemas/UploadWarnings'
+    UploadWarnings:
+      type: array
+      maxItems: 10
+      description: |
+        Changes made to the uploaded data on its way into the new version, such
+        as features that were dropped because they could not be ingested. A
+        warning never changes `status`: an upload with warnings still completes,
+        and the version holds every feature that was not dropped.
+
+        There is at most one entry per `code`, aggregated across every chunk of
+        the upload. The list grows while chunks are ingested and is final once
+        `status` is `completed`. A `failed` upload keeps the warnings from the
+        chunks ingested before the failure.
+
+        An empty list means the upload was checked and nothing was changed.
+        When the field is absent, warnings were not reported for this upload,
+        which is the case for every upload made before warnings were introduced.
+        Absence does not mean the upload was clean.
+      items:
+        $ref: '#/components/schemas/UploadWarning'
+    UploadWarning:
+      type: object
+      required:
+      - code
+      - message
+      - count
+      properties:
+        code:
+          type: string
+          pattern: ^DW[0-9]{3}$
+          description: |
+            Stable machine-readable code. A code never changes meaning and is
+            never reused. The hundreds digit gives the effect on the data:
+
+            | Range | Effect |
+            |-------|--------|
+            | `DW1xx` | The feature was dropped and is not in the version. |
+            | `DW2xx` | The feature is in the version but was modified, for example repaired or clipped. |
+            | `DW3xx` | A property was modified, dropped, or stored without a type. The feature was kept. |
+            | `DW9xx` | Not about any one feature, for example a whole layer. Has no `occurrences`. |
+
+            New codes may be added at any time, so clients must handle codes
+            they do not recognize, using the range and `message`.
+
+            These codes are separate from the `W2xx` warnings of Mapbox Tiling
+            Service and never share a meaning with them.
+          example: DW101
+        message:
+          type: string
+          maxLength: 256
+          description: |
+            Human-readable description of the warning. It is the same for every
+            occurrence of a code and never includes counts or feature
+            identifiers; use `count` and `occurrences` for those. Its wording
+            may change at any time, so do not parse it.
+          example: Features were dropped because they are not valid GeoJSON features
+        count:
+          type: integer
+          minimum: 1
+          description: |
+            Total number of times the warning occurred across the upload. Use
+            this, not the length of `occurrences`, to count affected features.
+          example: 2
+        occurrences:
+          type: array
+          maxItems: 5
+          description: |
+            Up to 5 of the affected features, so they can be found in the
+            uploaded data. This is a subset whenever `count` is larger. Absent
+            when the affected features could not be located, and always absent
+            for `DW9xx` codes.
+          items:
+            $ref: '#/components/schemas/UploadWarningOccurrence'
+        details:
+          type: object
+          additionalProperties: true
+          description: |
+            Structured data specific to the code. Each code that uses it
+            documents its shape. Fields may be added but are never removed or
+            retyped.
+    UploadWarningOccurrence:
+      type: object
+      minProperties: 1
+      description: One affected feature. Always has an `id`, a `location`, or both.
+      properties:
+        id:
+          oneOf:
+          - type: string
+          - type: number
+          description: |
+            The feature's own identifier, exactly as it appeared in the uploaded
+            data: the `id` member for GeoJSON. This is not the feature's
+            Datasources ID. Present only when the feature had one.
+          example: 1042
+        location:
+          type: string
+          maxLength: 256
+          description: |
+            Where the feature is in the data as it was uploaded, such as
+            `features[17]` or `line 1042`. The format depends on the
+            file format and may change. It is for finding the feature by hand,
+            not for parsing.
+          example: features[17]
+    DatasourceList:
+      type: object
+      required:
+      - datasources
+      properties:
+        datasources:
+          type: array
+          items:
+            $ref: '#/components/schemas/DatasourceSummary'
+    DatasourceSummary:
+      type: object
+      required:
+      - owner
+      - id
+      properties:
+        owner:
+          type: string
+          description: Owning account identifier.
+          example: my-account
+        id:
+          type: string
+          description: Datasource identifier.
+          example: earthquakes
+    DatasourceDetail:
+      type: object
+      required:
+      - owner
+      - id
+      - display_name
+      - initial_version
+      - branches
+      properties:
+        owner:
+          type: string
+          description: Owning account identifier.
+          example: my-account
+        id:
+          type: string
+          description: Datasource identifier from the request path.
+          example: earthquakes
+        display_name:
+          type:
+          - string
+          - 'null'
+          description: Datasource display name.
+          example: example.geojson
+        initial_version:
+          type:
+          - string
+          - 'null'
+          description: Version identifier of the datasource's first-ever commit, or null if it cannot
+            be determined.
+          example: '12345467'
+        branches:
+          type: array
+          description: Public datasource branches.
+          items:
+            $ref: '#/components/schemas/DatasourceRef'
+    DatasourceRef:
+      type: object
+      required:
+      - name
+      - version
+      properties:
+        name:
+          type: string
+          description: Branch or tag name.
+          example: main
+        version:
+          type: string
+          description: Datasource version identifier.
+          example: '12345467'
+    CreateDatasourceV3Response:
+      type: object
+      required:
+      - id
+      - owner
+      properties:
+        id:
+          type: string
+          description: Name of the created datasource.
+          example: earthquakes
+        owner:
+          type: string
+          description: Owning account identifier.
+          example: my-account
+        display_name:
+          type: string
+          description: The datasource's display name, if one was set at creation.
+          example: Example dataset
+    BranchResponse:
+      type: object
+      required:
+      - owner
+      - id
+      - branch
+      - version
+      properties:
+        owner:
+          type: string
+          description: Owning account identifier.
+          example: my-account
+        id:
+          type: string
+          description: Name of the datasource.
+          example: earthquakes
+        branch:
+          type: string
+          description: Name of the branch.
+          example: staging
+        version:
+          type: string
+          description: Version the branch now points at.
+          example: '799472732836488995'
+    DatasourceVersionDetail:
+      type: object
+      required:
+      - id
+      - owner
+      - version
+      - display_name
+      - memo
+      - feature_count
+      - total_size
+      - bbox
+      - fields
+      - user_metadata
+      properties:
+        id:
+          type: string
+          description: Datasource identifier from the request path.
+        owner:
+          type: string
+          description: Owning account identifier from the request path.
+        display_name:
+          type:
+          - string
+          - 'null'
+          description: Datasource display name.
+        version:
+          type: string
+          description: Numeric version.
+        parent_version:
+          type:
+          - string
+          - 'null'
+          description: Previous version, or null if there is none or it can no longer be verified.
+        created_at:
+          type:
+          - string
+          - 'null'
+          description: Version creation time (UTC, ISO-8601).
+        geometry_types:
+          type:
+          - object
+          - 'null'
+          propertyNames:
+            enum:
+            - Point
+            - LineString
+            - Polygon
+            - MultiPoint
+            - MultiLineString
+            - MultiPolygon
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: Feature counts keyed by GeoJSON geometry type.
+        memo:
+          type:
+          - string
+          - 'null'
+          description: Version memo.
+        feature_count:
+          type:
+          - integer
+          - 'null'
+          description: Number of features in the version.
+        total_size:
+          type:
+          - integer
+          - 'null'
+          description: Total size of the version in bytes.
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/VersionSchemaField'
+          description: User property fields and their api-sources types.
+        user_metadata:
+          type: object
+          additionalProperties: true
+          description: Opaque caller-provided metadata persisted for this version.
+        bbox:
+          type:
+          - array
+          - 'null'
+          minItems: 4
+          maxItems: 4
+          items:
+            type: number
+          description: Bounding box [west, south, east, north].
+        detail_strategy:
+          anyOf:
+          - $ref: '#/components/schemas/ResolvedDetailStrategy'
+          - type: 'null'
+          description: |
+            Always present. The effective rule set controlling feature
+            visibility across zoom ranges, with every zoom range fully
+            resolved rather than as originally declared. `null` when no
+            detail_strategy has been declared for this datasource.
+    VersionSchemaField:
+      type: object
+      required:
+      - name
+      - type
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          description: Public type — boolean, double, long, string, or list<T>.
+        null_count:
+          type:
+          - integer
+          - 'null'
+          description: Number of features with a null value, or null if unset.
+        min:
+          description: Minimum observed value, or null if unset.
+        max:
+          description: Maximum observed value, or null if unset.
+        values:
+          type:
+          - array
+          - 'null'
+          items: {}
+          description: Top-value histogram, or null if unset.
+        values_truncated:
+          type:
+          - boolean
+          - 'null'
+          description: Whether the top-value histogram omits some values, or null if unset.
+        typical_length:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: Typical string length in characters for this field, or null if unset.
+    DetailStrategy:
+      type: object
+      additionalProperties: false
+      description: |
+        Immutable, table-level rule set controlling feature visibility across
+        zoom ranges. Declared only at creation and cannot be changed
+        afterward. Omitted zoom slots resolve to system defaults. Structural
+        validation (shape, unknown keys, the limits below) happens
+        synchronously as part of the request; a rule referencing a property
+        that doesn't exist on this datasource can still be rejected
+        separately.
+      properties:
+        rules:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/ZoomRule'
+        default:
+          $ref: '#/components/schemas/ZoomSlots'
+    ZoomRule:
+      type: object
+      additionalProperties: false
+      required:
+      - when
+      properties:
+        when:
+          type: string
+          maxLength: 256
+          description: |
+            Filter expression selecting which features this rule applies to.
+            Its parsing and semantics are validated as part of the request.
+        minzoom:
+          $ref: '#/components/schemas/ZoomSlot'
+        maxzoom:
+          $ref: '#/components/schemas/ZoomSlot'
+    ZoomSlots:
+      type: object
+      additionalProperties: false
+      properties:
+        minzoom:
+          $ref: '#/components/schemas/ZoomSlot'
+        maxzoom:
+          $ref: '#/components/schemas/ZoomSlot'
+    ZoomSlot:
+      anyOf:
+      - type: integer
+        minimum: 0
+        maximum: 30
+      - $ref: '#/components/schemas/FieldRef'
+      description: |
+        Either a literal zoom level or a reference to a numeric property,
+        resolved when features are evaluated. Whether a referenced property
+        exists and is numeric is validated as part of the request.
+    FieldRef:
+      type: object
+      additionalProperties: false
+      required:
+      - field
+      properties:
+        field:
+          type: string
+    ResolvedDetailStrategy:
+      type: object
+      description: |
+        The effective, resolved rule set as stored — not the value as
+        submitted. Every zoom slot is filled in (defaults: minzoom 0, maxzoom
+        255), and none of DetailStrategy's declare-time limits apply here.
+      properties:
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResolvedZoomRule'
+        default:
+          $ref: '#/components/schemas/ResolvedZoomSlots'
+    ResolvedZoomRule:
+      type: object
+      required:
+      - when
+      properties:
+        when:
+          type: string
+        minzoom:
+          $ref: '#/components/schemas/ResolvedZoomSlot'
+        maxzoom:
+          $ref: '#/components/schemas/ResolvedZoomSlot'
+    ResolvedZoomSlots:
+      type: object
+      properties:
+        minzoom:
+          $ref: '#/components/schemas/ResolvedZoomSlot'
+        maxzoom:
+          $ref: '#/components/schemas/ResolvedZoomSlot'
+    ResolvedZoomSlot:
+      anyOf:
+      - type: integer
+        minimum: 0
+        maximum: 255
+      - $ref: '#/components/schemas/FieldRef'
+    ErrorResponse:
+      type: object
+      required:
+      - message
+      properties:
+        message:
+          type: string
+          description: Human-readable error description.
+          example: Not Found
+        detail:
+          description: |
+            Optional structured error context. Only present on some 400-level
+            errors.
+  responses:
+    Unauthorized:
+      description: |
+        Authentication failed. The `access_token` query parameter is missing,
+        expired, or invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            message: Unauthorized
+    Forbidden:
+      description: |
+        Authorization failed. Either the authenticated token's user identity
+        does not match the `{owner}` path parameter,
+        the token lacks the scope the endpoint requires (`datasources:list`
+        to list datasources, `datasources:read` for other read operations,
+        `datasources:write` for write operations),
+        or the account is not eligible for this API.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            accountMismatch:
+              summary: Token user does not match owner/account in path
+              value:
+                message: Forbidden
+            missingScope:
+              summary: Token lacks the required scope
+              value:
+                message: This API requires a token with datasources:write scope.
+            accountNotEligible:
+              summary: The account is not eligible for this API
+              value:
+                message: Mapbox datasources are not available for this account. Please reach out to Mapbox
+                  customer support.
+    InternalServerError:
+      description: |
+        An unexpected server error occurred. The original error message is
+        replaced with a generic message to avoid leaking internal details.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            message: Internal Server Error
+    TooManyRequests:
+      description: |
+        Per-token rate limit exceeded. Read endpoints are limited to 2000
+        requests/min and write endpoints to 600 requests/min, evaluated per
+        access token.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            message: Too Many Requests
+    NotFound:
+      description: |
+        The requested resource was not found: the datasource, version or
+        branch does not exist, or the `uploadId` does not exist or belongs to
+        a different datasource.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            upload:
+              summary: Upload not found
+              value:
+                message: 'Upload not found: 3fa85f64-5717-4562-b3fc-2c963f66afa6'

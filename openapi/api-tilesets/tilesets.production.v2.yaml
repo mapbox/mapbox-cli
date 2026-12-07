@@ -1,0 +1,1779 @@
+openapi: 3.1.0
+info:
+  title: Tilesets API V2
+  version: 1.0.0
+  x-mapbox-docs-path: maps/tileset-v2
+  x-mapbox-docs-products:
+  - Mapbox Tiling Service
+  x-mapbox-docs-description: Create, edit, and publish Mapbox Tiling Service tilesets from datasources,
+    preview recipe changes before publishing, and track published versions with tags.
+  description: |
+    The Tilesets API v2 creates, edits, and publishes Mapbox Tiling Service (MTS)
+    tilesets. A tileset's recipe references datasources by branch, so a tileset
+    can follow its data as it changes. Every recipe edit produces a new preview
+    version; publishing runs an MTS job and moves the tileset's `latest` tag to
+    the result. Compare the `preview` and `latest` tags to see whether a tileset
+    has unpublished changes.
+servers:
+- url: https://api.mapbox.com
+  description: Production
+tags:
+- name: Tilesets
+  description: Tileset metadata lifecycle
+- name: Recipes
+  description: Working recipe management and validation
+- name: Publishing
+  description: Publish jobs and their status
+- name: TileJSON
+  description: TileJSON documents for published tilesets
+security:
+- MapboxAccessToken: []
+paths:
+  /tilesets/v2/{account}:
+    get:
+      tags:
+      - Tilesets
+      operationId: listTilesets
+      summary: List tilesets owned by an account
+      x-mapbox-docs-examples:
+      - example-id: list
+        title: List an account's tilesets
+        request:
+          account: penny
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      description: |
+        Returns the account's tilesets, newest-modified first by default. Requires
+        the `tilesets:list` scope and ownership of `{account}`.
+
+        Results are paginated. When more results exist the response carries a
+        `Link` header with `rel="next"` pointing at the next page; pass its `start`
+        value back to continue. The `start` cursor is opaque.
+      parameters:
+      - $ref: '#/components/parameters/Account'
+      - name: type
+        in: query
+        description: Restrict to tilesets of this type.
+        schema:
+          $ref: '#/components/schemas/TilesetType'
+      - name: visibility
+        in: query
+        schema:
+          $ref: '#/components/schemas/Visibility'
+      - name: sortby
+        in: query
+        schema:
+          type: string
+          enum:
+          - created
+          - modified
+          default: modified
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Start'
+      responses:
+        '200':
+          description: The account's tilesets.
+          headers:
+            Link:
+              $ref: '#/components/headers/Link'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Tileset'
+              examples:
+                list:
+                  summary: One published tileset with pending recipe changes
+                  value:
+                  - tilesetId: penny.trees
+                    owner: penny
+                    name: Trees
+                    description: Street trees, refreshed nightly
+                    attribution:
+                    - text: City open data
+                      link: https://example.com/open-data
+                    type: vector
+                    visibility: private
+                    created: '2026-07-15T00:00:00.000Z'
+                    modified: '2026-08-02T00:00:00.000Z'
+                    tags:
+                      preview:
+                        version: aaaabbbbccccdddd
+                        modified: '2026-08-02T00:00:00.000Z'
+                      latest:
+                        version: def4567890123abc
+                        modified: '2026-07-15T00:00:00.000Z'
+        '400':
+          description: An enumerated query parameter (`type`, `visibility`, `status`, `sortby`, `orderby`)
+            has a value outside its allowed set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: 'visibility must be one of: public, private'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: '`limit` is not a number or `start` is not a valid cursor.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Invalid start key
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      x-mapbox-cli-command:
+      - tilesets
+      - list
+  /tilesets/v2/{account}.{id}:
+    parameters:
+    - $ref: '#/components/parameters/Account'
+    - $ref: '#/components/parameters/Id'
+    get:
+      tags:
+      - Tilesets
+      operationId: getTileset
+      summary: Get a tileset
+      x-mapbox-docs-examples:
+      - example-id: published
+        title: Get a published tileset
+        request:
+          account: penny
+          id: trees
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      - example-id: blank
+        title: Get a blank tileset
+        request:
+          account: penny
+          id: trees
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      description: |
+        Returns the tileset's metadata and tags. The working recipe is not included;
+        use the recipe endpoint for it. A `private` tileset is readable by its owner
+        only; other accounts receive `404`, the same as for a missing tileset.
+        Requires the `tilesets:read` or `datasets:read` scope. The response is
+        cacheable for 300 seconds.
+      responses:
+        '200':
+          description: The tileset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tileset'
+              examples:
+                published:
+                  $ref: '#/components/examples/TilesetPublished'
+                blank:
+                  $ref: '#/components/examples/TilesetBlank'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: The account or tileset does not exist, or the tileset is `private` and the token
+            does not own it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Tileset not found
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      x-mapbox-cli-command:
+      - tilesets
+      - get
+    post:
+      tags:
+      - Tilesets
+      operationId: createTileset
+      summary: Create a tileset
+      x-mapbox-docs-examples:
+      - example-id: created
+        title: Create a tileset with a recipe
+        request:
+          account: penny
+          id: trees
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+          name: Trees
+          description: Street trees, refreshed nightly
+          visibility: private
+          attribution:
+          - text: City open data
+            link: https://example.com/open-data
+          recipe:
+            version: 1
+            layers:
+              trees:
+                source: mapbox://datasource/penny/2e3209e947/main
+                minzoom: 1
+                maxzoom: 3
+      description: |
+        Creates a tileset. `{account}` and `{id}` together form the tileset id
+        `{account}.{id}`; each part is 1 to 32 characters of lowercase letters,
+        digits, hyphens and (in `{id}`) underscores.
+
+        The recipe is optional. Without one the tileset is created blank with type
+        `vector` and no tags; with one, the recipe is validated, its sources are
+        resolved, and a `preview` tag is set. The type is derived from the recipe.
+        Body fields other than those listed are ignored. An id already used by
+        any tileset is rejected with `409`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TilesetCreate'
+            examples:
+              withRecipe:
+                summary: Vector tileset with a single datasource layer
+                value:
+                  name: Trees
+                  description: Street trees, refreshed nightly
+                  visibility: private
+                  attribution:
+                  - text: City open data
+                    link: https://example.com/open-data
+                  recipe:
+                    version: 1
+                    layers:
+                      trees:
+                        source: mapbox://datasource/penny/2e3209e947/main
+                        minzoom: 1
+                        maxzoom: 3
+              blank:
+                summary: Blank tileset, recipe added later
+                value:
+                  name: Trees
+      responses:
+        '201':
+          description: The created tileset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tileset'
+              examples:
+                created:
+                  summary: Created with a recipe
+                  value:
+                    tilesetId: penny.trees
+                    owner: penny
+                    name: Trees
+                    description: Street trees, refreshed nightly
+                    attribution:
+                    - text: City open data
+                      link: https://example.com/open-data
+                    type: vector
+                    visibility: private
+                    created: '2026-07-15T00:00:00.000Z'
+                    modified: '2026-07-15T00:00:00.000Z'
+                    tags:
+                      preview:
+                        version: aaaabbbbccccdddd
+                        modified: '2026-07-15T00:00:00.000Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: A tileset with this id already exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Tileset penny.trees already exists
+        '422':
+          description: The tileset id or a body field is invalid, the recipe fails validation (`errors`
+            lists each problem), or a layer source could not be resolved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+              examples:
+                badId:
+                  value:
+                    message: Tileset id is invalid. Must be no more than 32 characters and only include
+                      lowercase letters, numbers, hyphens, and underscores.
+                badRecipe:
+                  value:
+                    message: Recipe is invalid.
+                    errors:
+                    - layers.trees.source must reference a datasource branch (mapbox://datasource/{account}/{id}[/{branch}]).
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      x-mapbox-cli-command:
+      - tilesets
+      - create
+    patch:
+      tags:
+      - Tilesets
+      operationId: updateTileset
+      summary: Update tileset metadata
+      x-mapbox-docs-examples:
+      - example-id: updated
+        title: Rename a tileset and make it public
+        request:
+          account: penny
+          id: trees
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+          name: Trees 2026
+          visibility: public
+      description: |
+        Updates metadata fields. Only the fields present in the body are changed;
+        an empty body changes nothing but `modified`. The recipe cannot be changed
+        here; use the recipe endpoint.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TilesetPatch'
+            example:
+              name: Trees 2026
+              visibility: public
+      responses:
+        '200':
+          description: The updated tileset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tileset'
+              examples:
+                updated:
+                  summary: Renamed and made public
+                  value:
+                    tilesetId: penny.trees
+                    owner: penny
+                    name: Trees 2026
+                    description: Street trees, refreshed nightly
+                    attribution:
+                    - text: City open data
+                      link: https://example.com/open-data
+                    type: vector
+                    visibility: public
+                    created: '2026-07-15T00:00:00.000Z'
+                    modified: '2026-08-03T00:00:00.000Z'
+                    tags:
+                      preview:
+                        version: aaaabbbbccccdddd
+                        modified: '2026-08-02T00:00:00.000Z'
+                      latest:
+                        version: def4567890123abc
+                        modified: '2026-07-15T00:00:00.000Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: A body field is not updatable or has an invalid value. `errors` lists each offending
+            field.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+              example:
+                message: Request body is invalid.
+                errors:
+                - Updating recipe is not supported
+                - visibility contains invalid value
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      x-mapbox-cli-command:
+      - tilesets
+      - update
+    delete:
+      tags:
+      - Tilesets
+      operationId: deleteTileset
+      summary: Delete a tileset
+      x-mapbox-docs-examples:
+      - example-id: deleted
+        title: Delete a tileset
+        request:
+          account: penny
+          id: trees
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      description: |
+        Deletes the tileset and its serving metadata, then makes a best-effort
+        cleanup of its versions and preview versions; a failed cleanup does not
+        fail the request.
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      x-mapbox-cli-command:
+      - tilesets
+      - delete
+  /tilesets/v2/{account}.{id}/recipe:
+    parameters:
+    - $ref: '#/components/parameters/Account'
+    - $ref: '#/components/parameters/Id'
+    get:
+      tags:
+      - Recipes
+      operationId: getRecipe
+      summary: Get the working recipe
+      x-mapbox-docs-examples:
+      - example-id: recipe
+        title: Get the working recipe
+        request:
+          account: penny
+          id: trees
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      description: |
+        Returns the working recipe, with branch URIs as the user wrote them, and
+        the id of the preview version it currently resolves to. Owner only. The
+        response is not cacheable.
+      responses:
+        '200':
+          description: The working recipe.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecipeResponse'
+              examples:
+                recipe:
+                  $ref: '#/components/examples/RecipeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: The tileset does not exist, is not owned by the token, or has no recipe.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Recipe does not exist for this tileset
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      x-mapbox-cli-command:
+      - tilesets
+      - get-recipe
+    put:
+      tags:
+      - Recipes
+      operationId: updateRecipe
+      summary: Replace the working recipe
+      x-mapbox-docs-examples:
+      - example-id: recipe
+        title: Replace the working recipe
+        request:
+          account: penny
+          id: trees
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+          version: 1
+          layers:
+            trees:
+              source: mapbox://datasource/penny/2e3209e947/main
+              minzoom: 1
+              maxzoom: 3
+      description: |
+        Replaces the whole working recipe; the body is a complete recipe, not a
+        partial patch. The recipe is validated against the account's plan limits,
+        its branch sources are resolved, a preview version is written for the
+        resolved recipe, and `tags.preview` moves to it. The tileset's `type` is
+        re-derived from the recipe.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Recipe'
+            examples:
+              recipe:
+                $ref: '#/components/examples/Recipe'
+      responses:
+        '200':
+          description: The stored working recipe and its new preview version id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecipeResponse'
+              examples:
+                recipe:
+                  $ref: '#/components/examples/RecipeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: The body is empty, the recipe fails validation (`errors` lists each problem), or
+            a layer source could not be resolved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+              examples:
+                empty:
+                  value:
+                    message: Request body is empty.
+                invalid:
+                  value:
+                    message: Recipe is invalid.
+                    errors:
+                    - layers.trees.source must be a datasource URI (mapbox://datasource/{account}/{id}[/{branch}]).
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      x-mapbox-cli-command:
+      - tilesets
+      - update-recipe
+  /tilesets/v2/validateRecipe:
+    put:
+      tags:
+      - Recipes
+      operationId: validateRecipe
+      summary: Validate a recipe
+      x-mapbox-docs-examples:
+      - example-id: valid
+        title: Validate a recipe
+        request:
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+          version: 1
+          layers:
+            trees:
+              source: mapbox://datasource/penny/2e3209e947/main
+              minzoom: 1
+              maxzoom: 3
+      description: |
+        Validates a recipe against the token account's plan limits without storing
+        it. Always returns `200` when the recipe could be evaluated; the `valid`
+        field carries the verdict. Requires the `tilesets:write` or
+        `datasets:write` scope but no tileset.
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Recipe'
+            examples:
+              recipe:
+                $ref: '#/components/examples/Recipe'
+      responses:
+        '200':
+          description: Validation verdict.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecipeValidation'
+              examples:
+                valid:
+                  value:
+                    valid: true
+                invalid:
+                  value:
+                    valid: false
+                    errors:
+                    - layers.trees.maxzoom must be less than or equal to 16
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: The body is empty.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Request body is empty.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      x-mapbox-cli-command:
+      - tilesets
+      - validate-recipe
+  /tilesets/v2/{account}.{id}/publish:
+    parameters:
+    - $ref: '#/components/parameters/Account'
+    - $ref: '#/components/parameters/Id'
+    post:
+      tags:
+      - Publishing
+      operationId: publishTileset
+      summary: Publish the working recipe
+      x-mapbox-docs-examples:
+      - example-id: accepted
+        title: Publish a tileset
+        request:
+          account: penny
+          id: trees
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      description: |
+        Re-validates and re-resolves the working recipe, moves `tags.preview` if
+        the resolution changed since the last edit, and submits an MTS job for the
+        resolved recipe. On job success `tags.latest` moves to the new version.
+
+        Send the `id` from a ready quote in the `If-Match` header, in double
+        quotes, to publish only if that quote still describes this publish. If
+        the recipe or its sources changed, or another job was published, since
+        the quote, the request fails with `412` and nothing is published.
+        Request a new quote and try again.
+
+        The `202` response acknowledges submission only. Poll the jobs endpoints
+        for progress.
+
+        When the resolved recipe is already the version `latest` serves there is
+        nothing to tile, so no job is submitted and the response is `200` with a
+        null `jobId` and the version already serving. Quote the publish first to
+        learn this without spending a publish request.
+
+        Neither response is cacheable.
+      parameters:
+      - name: If-Match
+        in: header
+        required: false
+        description: The `id` returned with a ready quote from the quote endpoint, in double quotes. When
+          given, the publish proceeds only if the quote still matches. Send a single value. `*`, weak
+          tags (`W/`) and lists are rejected.
+        schema:
+          type: string
+          pattern: ^"[0-9a-f]{64}(\.[A-Za-z0-9_-]+)?"$
+        example: '"a3f5c0dea3f5c0dea3f5c0dea3f5c0dea3f5c0dea3f5c0dea3f5c0dea3f5c0de"'
+      responses:
+        '202':
+          description: Job accepted for processing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublishAccepted'
+              examples:
+                accepted:
+                  summary: Job submitted
+                  value:
+                    message: Processing penny.trees
+                    jobId: cl4fj2hkw0001s7q9d2yh7xnl
+                acceptedFullJob:
+                  summary: Job submitted for an account billed by tiled area
+                  value:
+                    message: Processing penny.trees. Your account is billed by tiled area (square kilometers),
+                      so this job runs as a full tiling job over the whole tileset. You'll be billed for
+                      a full run.
+                    jobId: cl4fj2hkw0001s7q9d2yh7xnl
+        '200':
+          description: 'Nothing to process: the working recipe is already published. No job was submitted
+            and nothing changed.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublishNoWork'
+              examples:
+                noWork:
+                  summary: Already published
+                  value:
+                    message: penny.trees is already published at version def4567890123abc. Nothing to
+                      process.
+                    jobId: null
+                    version: def4567890123abc
+        '400':
+          description: '`If-Match` is not a single quoted quote id.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: If-Match must be a single quote id returned by the quote endpoint, in double
+                  quotes.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          description: '`If-Match` names a quote that no longer matches this publish (the recipe or its
+            sources changed, another job was published, or there is no longer anything to process since
+            the quote) or that is not known. Nothing was published. Request a new quote.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                mismatch:
+                  value:
+                    message: 'The quote no longer matches this tileset: its recipe or sources changed,
+                      or another job was published, since the quote was made. Request a new quote and
+                      publish again.'
+                unknown:
+                  value:
+                    message: No quote was found for this quote id. Request a new quote and publish again.
+        '422':
+          description: The tileset has no recipe, the working recipe no longer passes validation (`errors`
+            lists each problem), or a layer source could not be resolved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+              example:
+                message: Tileset penny.trees has no recipe. Add a recipe before publishing.
+        '429':
+          description: The request was rate limited, or the account has reached its concurrent processing
+            limit and the job was declined.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Too many jobs are queued or publishing for this account.
+        '503':
+          description: The `If-Match` quote could not be checked right now. Nothing was published. Try
+            again shortly.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: The quote could not be checked right now. Try again shortly.
+      x-mapbox-cli-command:
+      - tilesets
+      - publish
+  /tilesets/v2/{account}.{id}/quote:
+    parameters:
+    - $ref: '#/components/parameters/Account'
+    - $ref: '#/components/parameters/Id'
+    post:
+      tags:
+      - Publishing
+      operationId: quoteTilesetPublish
+      summary: Quote the processing cost of a publish
+      x-mapbox-docs-examples:
+      - example-id: ready
+        title: Quote a publish
+        request:
+          account: penny
+          id: trees
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      description: |
+        Quotes a publish of the working recipe and returns the quoted tileset
+        processing units (CU). It does not submit a job, change the tileset, or
+        bill the account. The request has no body; the stored working recipe is
+        used, and its sources are resolved the same way as for publishing.
+
+        Quoting can take a moment the first time a recipe is evaluated. While it
+        runs the response is `202` with `status: planning`. Wait `retry_after_ms`
+        (also sent as the `Retry-After` header, in seconds) and send the same
+        request again. Plans are cached, so repeat requests for the same recipe
+        return faster.
+
+        When the last successful publish already covers the working recipe there is
+        nothing to process, and the response is `200` with `status: no_work` and an
+        estimate of `0`.
+
+        The response is not cacheable.
+      responses:
+        '200':
+          description: The quote, or confirmation that there is nothing to process.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/QuoteReady'
+                - $ref: '#/components/schemas/QuoteNoWork'
+              examples:
+                ready:
+                  summary: Quote ready
+                  value:
+                    status: ready
+                    cu: 4.213
+                    id: a3f5c0dea3f5c0dea3f5c0dea3f5c0dea3f5c0dea3f5c0dea3f5c0dea3f5c0de
+                readyFullJob:
+                  summary: Quote ready, for an account billed by tiled area
+                  value:
+                    status: ready
+                    cu: 4.213
+                    id: a3f5c0dea3f5c0dea3f5c0dea3f5c0dea3f5c0dea3f5c0dea3f5c0dea3f5c0de
+                    message: Your account is billed by tiled area (square kilometers), so this job runs
+                      as a full tiling job over the whole tileset. You'll be billed for a full run.
+                noWork:
+                  summary: Nothing to process
+                  value:
+                    status: no_work
+                    cu: 0
+                    message: Planner produced an empty work plan — publishing this recipe would not retile
+                      anything.
+        '202':
+          description: The quote is still being computed. Retry the same request.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuotePlanning'
+              example:
+                status: planning
+                retry_after_ms: 2000
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: The tileset has no recipe, the working recipe no longer passes validation (`errors`
+            lists each problem), or a layer source could not be resolved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+              example:
+                message: Tileset penny.trees has no recipe. Add a recipe before estimating.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          description: The planner could not produce a quote for this tileset right now. Try again shortly.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: A quote could not be produced for this tileset right now. Try again shortly.
+      x-mapbox-cli-command:
+      - tilesets
+      - quote-publish
+  /tilesets/v2/{account}.{id}/jobs:
+    parameters:
+    - $ref: '#/components/parameters/Account'
+    - $ref: '#/components/parameters/Id'
+    get:
+      tags:
+      - Publishing
+      operationId: listTilesetJobs
+      summary: List publish jobs for a tileset
+      x-mapbox-docs-examples:
+      - example-id: jobs
+        title: List a tileset's publish jobs
+        request:
+          account: penny
+          id: trees
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      description: |
+        Returns the tileset's publish jobs, paginated via the `Link` header like
+        the tileset list. Owner only. A tileset with no matching jobs returns `404`
+        rather than an empty list.
+      parameters:
+      - name: stage
+        in: query
+        description: Restrict to jobs in this stage.
+        schema:
+          $ref: '#/components/schemas/JobStage'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Start'
+      responses:
+        '200':
+          description: The tileset's jobs.
+          headers:
+            Link:
+              $ref: '#/components/headers/Link'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Job'
+              examples:
+                jobs:
+                  value:
+                  - id: cl4fj2hkw0001s7q9d2yh7xnl
+                    stage: success
+                    tilesetId: penny.trees
+                    errors: []
+                    warnings: []
+                    created: 1785628800000
+                    created_nice: Sun Aug 02 2026 00:00:00 GMT+0000 (Coordinated Universal Time)
+                    completed: 1785629400000
+                    published: 1785628800000
+                    published_by_client: api
+                    filesize: 1048576
+                    cu: 1.25
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: The tileset does not exist, is not owned by the token, or has no jobs matching
+            the filter.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: penny.trees has no jobs with the stage failed
+        '422':
+          description: '`stage` is not a known stage, `limit` is not a number, or `start` is not a valid
+            cursor.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      x-mapbox-cli-command:
+      - tilesets
+      - list-jobs
+  /tilesets/v2/{account}.{id}/jobs/{job_id}:
+    parameters:
+    - $ref: '#/components/parameters/Account'
+    - $ref: '#/components/parameters/Id'
+    - name: job_id
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      tags:
+      - Publishing
+      operationId: getTilesetJob
+      summary: Get a publish job
+      x-mapbox-docs-examples:
+      - example-id: job
+        title: Get a publish job
+        request:
+          account: penny
+          id: trees
+          job_id: cl4fj2hkw0001s7q9d2yh7xnl
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      description: Returns one publish job. Owner only. The response is not cacheable.
+      responses:
+        '200':
+          description: The job.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+              examples:
+                job:
+                  $ref: '#/components/examples/Job'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '400':
+          description: The job does not exist on the tileset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Tileset Id - job Id penny.trees - cl4fj2hkw0001s7q9d2yh7xnl does not exist.
+        '404':
+          description: The tileset does not exist or is not owned by the token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Tileset not found
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      x-mapbox-cli-command:
+      - tilesets
+      - get-job
+  /v4/{tileset_id}.json:
+    get:
+      tags:
+      - TileJSON
+      operationId: getTileJSON
+      summary: Get a TileJSON document
+      x-mapbox-docs-examples:
+      - example-id: published
+        title: TileJSON for a published tileset
+        request:
+          tileset_id: penny.trees
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      description: |
+        Returns a TileJSON document describing the tileset's published tiles.
+
+        Composite requests (comma-separated tileset ids) are supported and return
+        one TileJSON covering all of the tilesets.
+
+        `secure` switches the `tiles` hosts to their HTTPS forms.
+      parameters:
+      - name: tileset_id
+        in: path
+        required: true
+        description: '`{account}.{id}` of the tileset, or a comma-separated list of them.'
+        schema:
+          type: string
+          example: penny.trees
+      - name: secure
+        in: query
+        description: Present to request HTTPS tile hosts. The value is ignored.
+        allowEmptyValue: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The TileJSON document.
+          headers:
+            Cache-Control:
+              description: Cache lifetime of the document.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TileJSON'
+              examples:
+                published:
+                  summary: Published vector tileset
+                  value:
+                    tilejson: 3.0.0
+                    id: penny.trees
+                    name: Trees
+                    private: true
+                    created: 1784073600000
+                    modified: 1785628800000
+                    format: pbf
+                    scheme: xyz
+                    minzoom: 1
+                    maxzoom: 3
+                    bounds:
+                    - -180
+                    - -85.0511
+                    - 180
+                    - 85.0511
+                    center:
+                    - 0
+                    - 0
+                    - 1
+                    vector_layers:
+                    - id: trees
+                      minzoom: 1
+                      maxzoom: 22
+                      fields:
+                        species: String
+                      source: penny.trees
+                      source_name: Trees
+                    tiles:
+                    - https://api.mapbox.com/v4/penny.trees/{z}/{x}/{y}.vector.pbf?access_token=sk.example
+        '401':
+          description: The access token is missing or invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: The tileset does not exist or is not readable by the token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      x-mapbox-cli-command:
+      - tilesets
+      - get-tilejson
+components:
+  securitySchemes:
+    MapboxAccessToken:
+      type: apiKey
+      name: access_token
+      in: query
+      description: |
+        Mapbox access token. Required scopes are listed per operation in the
+        introduction.
+  parameters:
+    Account:
+      name: account
+      in: path
+      required: true
+      description: Account username that owns the tileset.
+      schema:
+        type: string
+        pattern: ^[a-zA-Z0-9-]{1,32}$
+        example: penny
+    Id:
+      name: id
+      in: path
+      required: true
+      description: Tileset id within the account.
+      schema:
+        type: string
+        pattern: ^[a-zA-Z0-9-_]{1,32}$
+        example: trees
+    Limit:
+      name: limit
+      in: query
+      description: Page size. Values below 1 or above 500 are clamped.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 100
+    Start:
+      name: start
+      in: query
+      description: Opaque pagination cursor from the previous response's `Link` header.
+      schema:
+        type: string
+  headers:
+    Link:
+      description: 'Present when more results exist: `<url>; rel="next"`.'
+      schema:
+        type: string
+  responses:
+    Unauthorized:
+      description: The access token is missing or invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: The tileset was modified concurrently by another request. Nothing was written; retry
+        the request.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: Tileset penny.trees was modified between read and write
+    Forbidden:
+      description: The token lacks a required scope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: This API requires a token with tilesets:write scope.
+    NotFound:
+      description: The account or tileset does not exist, or the tileset is not owned by the token on
+        an owner-only operation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: Tileset not found
+    TooManyRequests:
+      description: Rate limit exceeded for this access token.
+      headers:
+        X-Rate-Limit-Limit:
+          schema:
+            type: integer
+        X-Rate-Limit-Interval:
+          description: Interval length in seconds.
+          schema:
+            type: integer
+        X-Rate-Limit-Remaining:
+          schema:
+            type: integer
+        X-Rate-Limit-Reset:
+          description: Epoch seconds at which the limit resets.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: Too Many Requests
+  schemas:
+    TilesetType:
+      type: string
+      enum:
+      - vector
+      - raster
+      - rasterarray
+    Visibility:
+      type: string
+      enum:
+      - public
+      - private
+    Attribution:
+      type: object
+      required:
+      - text
+      properties:
+        text:
+          type: string
+          minLength: 1
+        link:
+          type:
+          - string
+          - 'null'
+      description: Up to three entries per tileset; combined `text` length at most 80 characters and combined
+        `link` length at most 1000 characters. `link` is not validated as a URL.
+    TagEntry:
+      type: object
+      required:
+      - version
+      - modified
+      properties:
+        version:
+          type: string
+          description: Id of the version the tag points at.
+        modified:
+          type: string
+          format: date-time
+          description: When the tag pointer last moved.
+    Tileset:
+      type: object
+      required:
+      - tilesetId
+      - owner
+      - type
+      - visibility
+      - created
+      - modified
+      properties:
+        tilesetId:
+          type: string
+          description: '`{account}.{id}`'
+        owner:
+          type: string
+        name:
+          type: string
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 500
+        attribution:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/Attribution'
+        type:
+          $ref: '#/components/schemas/TilesetType'
+        visibility:
+          $ref: '#/components/schemas/Visibility'
+        created:
+          type: string
+          format: date-time
+        modified:
+          type: string
+          format: date-time
+          description: Stamped on every write, including recipe writes and tag moves.
+        tags:
+          type: object
+          description: Tag name to tag entry. `preview` points at the current preview version of the working
+            recipe; `latest` at the most recent successful publish. Absent or empty on a tileset that
+            has never had a recipe.
+          additionalProperties:
+            $ref: '#/components/schemas/TagEntry'
+        metadata:
+          type: object
+          description: User-defined metadata. Reserved `mapbox:` keys are never returned. Omitted when
+            empty.
+          additionalProperties: true
+        versionRetentionPolicy:
+          type: object
+          additionalProperties: true
+    TilesetCreate:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 64
+          pattern: ^[\w\-. ]{0,64}$
+          description: Defaults to `{id}` when omitted.
+        description:
+          type: string
+          maxLength: 500
+        attribution:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/Attribution'
+        visibility:
+          allOf:
+          - $ref: '#/components/schemas/Visibility'
+          default: private
+        recipe:
+          $ref: '#/components/schemas/Recipe'
+    TilesetPatch:
+      type: object
+      description: Unknown fields are rejected with `422`.
+      properties:
+        name:
+          type: string
+          maxLength: 64
+          pattern: ^[\w\-. ]{0,64}$
+        description:
+          type: string
+          maxLength: 500
+        attribution:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/Attribution'
+        visibility:
+          $ref: '#/components/schemas/Visibility'
+      additionalProperties: false
+    Recipe:
+      type: object
+      description: |
+        An MTS recipe. The full recipe grammar is defined by the MTS recipe
+        specification; only the constraints specific to v2 tilesets are listed here.
+        Every layer `source` must be a datasource branch URI. Snapshot-pinned URIs
+        are rejected on write; the service pins them itself.
+      required:
+      - version
+      - layers
+      properties:
+        version:
+          type: integer
+          const: 1
+        layers:
+          type: object
+          minProperties: 1
+          additionalProperties:
+            $ref: '#/components/schemas/RecipeLayer'
+      additionalProperties: true
+    RecipeLayer:
+      type: object
+      required:
+      - source
+      - minzoom
+      - maxzoom
+      properties:
+        source:
+          type: string
+          pattern: ^mapbox://datasource/[^/]+/[^/]+(/[^/]+)?$
+          description: '`mapbox://datasource/{account}/{datasource}[/{branch}]`. Branch defaults to `main`.'
+        minzoom:
+          type: integer
+          minimum: 0
+          maximum: 16
+        maxzoom:
+          type: integer
+          minimum: 0
+          maximum: 16
+      additionalProperties: true
+    RecipeResponse:
+      type: object
+      required:
+      - recipe
+      - version
+      properties:
+        recipe:
+          $ref: '#/components/schemas/Recipe'
+        version:
+          type: string
+          description: Id of the preview version the working recipe currently resolves to. Equals `tags.preview.version`.
+    RecipeValidation:
+      type: object
+      required:
+      - valid
+      properties:
+        valid:
+          type: boolean
+        errors:
+          type: array
+          description: Present when `valid` is `false`.
+          items:
+            type: string
+    PublishAccepted:
+      type: object
+      additionalProperties: false
+      required:
+      - message
+      - jobId
+      properties:
+        message:
+          type: string
+          description: '`Processing <tileset id>`. For an account billed by tiled area (square kilometers)
+            whose tileset already has a published version, this is followed by a sentence saying the job
+            runs as a full tiling job over the whole tileset and is billed as a full run.'
+        jobId:
+          type: string
+          description: Id of the submitted job, to poll on the jobs endpoints.
+    PublishNoWork:
+      type: object
+      additionalProperties: false
+      required:
+      - message
+      - jobId
+      - version
+      properties:
+        message:
+          type: string
+        jobId:
+          type: 'null'
+          description: Always null - no job was submitted, so there is nothing to poll.
+        version:
+          type: string
+          description: The version `tags.latest` already points at, which publishing would have reproduced.
+    QuoteReady:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - cu
+      - id
+      properties:
+        status:
+          type: string
+          enum:
+          - ready
+        cu:
+          type: number
+          minimum: 0
+          description: Estimated processing compute units (CU) for publishing the working recipe, rounded
+            to three decimals.
+        id:
+          type: string
+          pattern: ^[0-9a-f]{64}(\.[A-Za-z0-9_-]+)?$
+          description: Identifies this quote. Treat it as opaque. A later change to the working recipe
+            or its sources gives a new id.
+        message:
+          type: string
+          description: 'Present only for an account billed by tiled area (square kilometers) whose tileset
+            already has a published version: the publish runs as a full tiling job over the whole tileset
+            and is billed as a full run.'
+    QuoteNoWork:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - cu
+      - message
+      properties:
+        status:
+          type: string
+          enum:
+          - no_work
+        cu:
+          type: number
+          enum:
+          - 0
+        message:
+          type: string
+    QuotePlanning:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - retry_after_ms
+      properties:
+        status:
+          type: string
+          enum:
+          - planning
+        retry_after_ms:
+          type: integer
+          description: Milliseconds to wait before retrying.
+    JobStage:
+      type: string
+      enum:
+      - preprocess
+      - queued
+      - processing
+      - superseded
+      - failed
+      - success
+      - complete
+    Job:
+      type: object
+      description: A publish job. `created_nice`, `published`, and `warnings` are returned by the per-tileset
+        job endpoints only; the account job list returns `account` instead.
+      required:
+      - id
+      - stage
+      - tilesetId
+      - errors
+      - completed
+      - created
+      properties:
+        id:
+          type: string
+        stage:
+          $ref: '#/components/schemas/JobStage'
+        tilesetId:
+          type: string
+        account:
+          type: string
+          description: Owning account. Account job list only.
+        version:
+          type: string
+          description: Id of the tileset version the job produced, the same id `tags.latest.version` carries.
+            Set once the job succeeds.
+        errors:
+          type: array
+          items:
+            type: string
+        warnings:
+          type: array
+          items:
+            type: string
+        created:
+          type: integer
+          description: Creation time, epoch milliseconds.
+        created_nice:
+          type: string
+          description: Creation time, human readable.
+        completed:
+          type:
+          - integer
+          - 'null'
+          description: Completion time, epoch milliseconds; `null` while in progress.
+        published:
+          type: integer
+          description: When the job was submitted for publishing, epoch milliseconds. Set to the same
+            value as `created` when the job is created.
+        published_by_client:
+          type: string
+          enum:
+          - api
+          - studio
+          - dataworkbench
+        filesize:
+          type: integer
+          description: Total bytes of source data processed.
+        cu:
+          type: number
+          description: Compute units consumed, rounded to two decimals, when processing statistics are
+            available.
+        layer_stats:
+          type: object
+          additionalProperties: true
+        tileset_precisions:
+          type: object
+          description: Present whenever `layer_stats` is.
+          additionalProperties: true
+        recipe:
+          type: object
+          description: The resolved recipe the job processed (datasource sources pinned to snapshot ids),
+            with internal fields such as `source_files` removed.
+          additionalProperties: true
+      additionalProperties: true
+    TileJSON:
+      type: object
+      description: A TileJSON 3.0.0 document. Fields beyond those listed may be present depending on tileset
+        type and request options.
+      required:
+      - tilejson
+      - tiles
+      - minzoom
+      - maxzoom
+      properties:
+        tilejson:
+          type: string
+          const: 3.0.0
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        attribution:
+          type: string
+          description: HTML attribution string.
+        private:
+          type: boolean
+        created:
+          type: integer
+          description: Epoch milliseconds.
+        modified:
+          type: integer
+          description: Epoch milliseconds.
+        format:
+          type: string
+          description: '`pbf` for vector, `webp` for raster, `mrt` for rasterarray.'
+        scheme:
+          type: string
+        minzoom:
+          type: integer
+        maxzoom:
+          type: integer
+        bounds:
+          type: array
+          items:
+            type: number
+          minItems: 4
+          maxItems: 4
+        center:
+          type: array
+          items:
+            type: number
+          minItems: 3
+          maxItems: 3
+        vector_layers:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            properties:
+              id:
+                type: string
+              minzoom:
+                type: integer
+              maxzoom:
+                type: integer
+                description: The layer's `maxzoom` from the recipe when it is below the tileset's `maxzoom`.
+                  A layer that reaches the tileset's `maxzoom` reports `22`, because its tiles at that
+                  zoom are overzoomed by clients up to zoom 22.
+              fields:
+                type: object
+                additionalProperties:
+                  type: string
+              source:
+                type: string
+                description: Id of the tileset the layer belongs to.
+              source_name:
+                type: string
+                description: Name of the tileset the layer belongs to.
+            additionalProperties: true
+        tiles:
+          type: array
+          items:
+            type: string
+            format: uri-template
+        webpage:
+          type: string
+          description: Studio page for the tileset. Single-tileset requests only.
+        fillzoom:
+          type: integer
+        language_options:
+          type: object
+          additionalProperties:
+            type: string
+        worldview_options:
+          type: object
+          additionalProperties:
+            type: string
+        worldview_default:
+          type: string
+      additionalProperties: true
+    Error:
+      type: object
+      required:
+      - message
+      properties:
+        message:
+          type: string
+    ValidationError:
+      type: object
+      required:
+      - message
+      properties:
+        message:
+          type: string
+        errors:
+          type: array
+          description: One entry per validation problem. Absent when the failure is a single-field request
+            error.
+          items:
+            type: string
+  examples:
+    TilesetPublished:
+      summary: Published tileset with unpublished recipe changes
+      description: '`tags.preview` differs from `tags.latest`, so the working recipe has changed since
+        the last publish.'
+      value:
+        tilesetId: penny.trees
+        owner: penny
+        name: Trees
+        description: Street trees, refreshed nightly
+        attribution:
+        - text: City open data
+          link: https://example.com/open-data
+        type: vector
+        visibility: private
+        created: '2026-07-15T00:00:00.000Z'
+        modified: '2026-08-02T00:00:00.000Z'
+        tags:
+          preview:
+            version: aaaabbbbccccdddd
+            modified: '2026-08-02T00:00:00.000Z'
+          latest:
+            version: def4567890123abc
+            modified: '2026-07-15T00:00:00.000Z'
+    TilesetBlank:
+      summary: Blank tileset created without a recipe
+      value:
+        tilesetId: penny.trees
+        owner: penny
+        name: Trees
+        description: ''
+        attribution: []
+        type: vector
+        visibility: private
+        created: '2026-07-15T00:00:00.000Z'
+        modified: '2026-07-15T00:00:00.000Z'
+        tags: {}
+    Recipe:
+      summary: Single vector layer from a datasource branch
+      value:
+        version: 1
+        layers:
+          trees:
+            source: mapbox://datasource/penny/2e3209e947/main
+            minzoom: 1
+            maxzoom: 3
+    RecipeResponse:
+      summary: Working recipe and its preview version id
+      value:
+        recipe:
+          version: 1
+          layers:
+            trees:
+              source: mapbox://datasource/penny/2e3209e947/main
+              minzoom: 1
+              maxzoom: 3
+        version: aaaabbbbccccdddd
+    Job:
+      summary: Completed publish job
+      value:
+        id: cl4fj2hkw0001s7q9d2yh7xnl
+        stage: success
+        tilesetId: penny.trees
+        version: aaaabbbbccccdddd
+        errors: []
+        warnings: []
+        created: 1785628800000
+        created_nice: Sun Aug 02 2026 00:00:00 GMT+0000 (Coordinated Universal Time)
+        completed: 1785629400000
+        published: 1785628800000
+        published_by_client: api
+        filesize: 1048576
+        cu: 1.25
+        recipe:
+          version: 1
+          layers:
+            trees:
+              source: mapbox://datasource/penny/2e3209e947/0d2f6a1c9b3e
+              minzoom: 1
+              maxzoom: 3
+x-mapbox-restrictions-and-limits: |
+  - Every endpoint requires a Mapbox access token in the `access_token` query
+    parameter. Reading a tileset, its recipe, or its jobs requires both the
+    `tilesets:read` and `datasources:read` scopes; estimating a publish requires
+    the same scopes; listing tilesets requires `tilesets:list`; validating a
+    recipe requires `tilesets:write`; creating, updating, deleting, or
+    publishing a tileset and editing a recipe requires both `tilesets:write`
+    and `datasources:read`.
+  - Only the owning account can list, modify, publish, or read the recipe and
+    jobs of a tileset. A `private` tileset is readable by its owner only.
+  - Requests are rate limited per access token over a 60 second interval. If you
+    exceed the limit you receive an `HTTP 429 Too Many Requests` response.
+    Responses carry `X-Rate-Limit-Limit`, `X-Rate-Limit-Interval`,
+    `X-Rate-Limit-Remaining`, and `X-Rate-Limit-Reset` headers.

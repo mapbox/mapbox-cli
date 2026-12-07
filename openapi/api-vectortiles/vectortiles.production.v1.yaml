@@ -80,6 +80,8 @@ paths:
           $ref: '#/components/responses/InvalidParameters'
         '429':
           $ref: '#/components/responses/RateLimitExceeded'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
       x-mapbox-docs-examples:
       - example-id: streetsVectorTile
         title: Get a vector tile from mapbox.mapbox-streets-v8 at (z1, x0, y0)
@@ -105,7 +107,7 @@ components:
         Layers from all specified tilesets are merged into a single tile response.
       schema:
         type: string
-        pattern: ^[\w-]+\.[\w-]+(,[\w-]+\.[\w-]+)*$
+        pattern: ^[\w-]+\.[\w;+-]+(,[\w-]+\.[\w;+-]+)*$
         example: mapbox.mapbox-streets-v8
     zoom:
       name: zoom
@@ -185,18 +187,60 @@ components:
       description: Not Modified — the cached tile is still valid.
     Unauthorized:
       description: Unauthorized — the access token is missing or invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Forbidden:
       description: Forbidden — the account has issues, or the token has URL restrictions that prevent
         this request.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     TileNotFound:
       description: Not Found — the tileset does not exist or the tile coordinates are outside the valid
         range for the tileset.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: Not Found
     InvalidParameters:
       description: |
-        Unprocessable Entity — invalid request parameters. Common causes include a zoom level outside the valid range (0–30), or requesting a raster tileset through this endpoint.
+        Unprocessable Entity — invalid request parameters. Common causes include a zoom level outside the valid range (0–30), negative `x` or `y` values, a format other than `mvt` or `vector.pbf`, or requesting a raster tileset through this endpoint.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: Zoom level must be between 0-30.
     RateLimitExceeded:
       description: Too Many Requests — the rate limit has been exceeded.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalServerError:
+      description: Internal Server Error — the tile couldn't be served. The message is always `Internal
+        Server Error`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: Internal Server Error
   schemas:
+    Error:
+      description: Error response body.
+      type: object
+      required:
+      - message
+      properties:
+        message:
+          type: string
+          description: A description of the error.
     VectorTile:
       description: |
         A decoded [Mapbox Vector Tile](https://docs.mapbox.com/data/tilesets/guides/vector-tiles-standards/).

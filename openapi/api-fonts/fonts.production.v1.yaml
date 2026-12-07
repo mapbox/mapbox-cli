@@ -82,12 +82,6 @@ components:
       type: array
       items:
         type: string
-    CoverageResponse:
-      type: array
-      items:
-        type: array
-        items:
-          type: integer
 paths:
   /fonts/v1/{owner}:
     get:

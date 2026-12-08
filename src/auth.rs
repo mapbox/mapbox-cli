@@ -73,9 +73,8 @@ pub(crate) const VALIDATION_ENDPOINT: &str = "https://api.mapbox.com/tokens/v2";
 // `user-feedback:write` (`feedback create`) became registrable on 2026-10-06
 // (mapbox/api-accounts#2152); before that, registration silently dropped it.
 // `datasources:list` and `datasources:read` became registrable on 2026-11-24
-// (mapbox/api-accounts#2285). `datasources:write` (creating and branching a
-// datasource) becomes registrable with mapbox/api-accounts#2343; until that is
-// deployed, registration drops it.
+// (mapbox/api-accounts#2285), and `datasources:write` (creating and branching
+// a datasource) on 2026-12-08 (mapbox/api-accounts#2343).
 const DEFAULT_SCOPES_LIST: &[&str] = &[
     "styles:tiles",
     "styles:read",

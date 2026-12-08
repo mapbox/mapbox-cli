@@ -110,10 +110,10 @@ pub fn run(matches: &ArgMatches, mode: Mode) -> Result<()> {
 }
 
 /// `path`, if it is a regular file: a device such as `/dev/zero` never ends.
+/// Checked before opening, which blocks on a named pipe until it has a writer.
 fn open(path: &str) -> Result<File, Failure> {
-    let file = File::open(path).map_err(Failure::Read)?;
-    if file.metadata().map_err(Failure::Read)?.is_file() {
-        Ok(file)
+    if std::fs::metadata(path).map_err(Failure::Read)?.is_file() {
+        File::open(path).map_err(Failure::Read)
     } else {
         Err(Failure::Read(io::Error::other(
             "it is not a regular file; pipe a stream to stdin instead",
@@ -294,17 +294,26 @@ fn check_whole(
         Ok(value) => check_value(&value, 0, None),
         // Line-delimited input with a broken first line, rather than one text,
         // unless the text was cut short: then its end is what is wrong.
-        Err(e) if !e.eof && second_line_is_json(&text[blank..]) => Err(line_error),
+        Err(e) if !e.eof && is_line_delimited(&text, first_line) => Err(line_error),
         Err(e) => Err(e.into()),
     }
 }
 
-/// Whether the next line with text after the first is JSON on its own.
-fn second_line_is_json(text: &[u8]) -> bool {
-    text.split(|&b| b == b'\n')
-        .skip(1)
-        .find(|line| !line.iter().all(|&b| is_whitespace(b)))
-        .is_some_and(|line| parse(line, None).is_ok())
+/// Whether the next line with text after line `first` is JSON on its own and
+/// does not continue that line: read as one text, the lines up to it fail
+/// before they end. A feature after `{"type":"FeatureCollection","features":[`
+/// continues it. Only those lines are read, so a later problem, such as bytes
+/// that are not UTF-8, does not decide it.
+fn is_line_delimited(text: &[u8], first: usize) -> bool {
+    let mut start = 0;
+    for (index, line) in text.split(|&b| b == b'\n').enumerate() {
+        let end = start + line.len();
+        if index >= first && !line.iter().all(|&b| is_whitespace(b)) {
+            return parse(line, None).is_ok() && parse(&text[..end], None).is_err_and(|e| !e.eof);
+        }
+        start = end + 1;
+    }
+    false
 }
 
 /// `input` split into lines or records, without the ones that are only

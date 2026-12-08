@@ -216,15 +216,48 @@ fn a_path_that_is_not_a_regular_file_is_not_read() {
     assert!(out.stdout.is_empty());
     let error = json(&out.stderr);
     assert_eq!(error["code"], "invalid_file");
-    // Windows refuses to open a directory as a file at all.
-    if cfg!(unix) {
-        assert_eq!(
-            error["message"],
-            format!(
-                "Cannot read `{path}`: it is not a regular file; pipe a stream to stdin instead"
-            )
-        );
+    assert_eq!(
+        error["message"],
+        format!("Cannot read `{path}`: it is not a regular file; pipe a stream to stdin instead")
+    );
+}
+
+/// A named pipe is refused before it is opened: opening one waits for a
+/// writer, and nothing here writes to it.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_refused_without_waiting() {
+    let dir = sandbox("fifo");
+    let fifo = dir.join("input.geojson");
+    let made = Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success(), "mkfifo failed");
+    let fifo = fifo.to_str().unwrap();
+
+    let mut child = mapbox(&dir)
+        .args(["datasources", "validate-geojson", "-o", "json", fifo])
+        .spawn()
+        .expect("run mapbox");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().expect("poll mapbox").is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("still waiting on the named pipe after 10 seconds");
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
+    let out = child.wait_with_output().expect("mapbox exits");
+
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let error = json(&out.stderr);
+    assert_eq!(error["code"], "invalid_file");
+    assert_eq!(
+        error["message"],
+        format!("Cannot read `{fifo}`: it is not a regular file; pipe a stream to stdin instead")
+    );
 }
 
 /// Every proxy variable points at a listener, so any request the command

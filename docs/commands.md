@@ -1311,10 +1311,21 @@ decompress, are invalid, because the API rejects them. Data after the last
 gzip member counts as gzip that does not decompress.
 
 Line-delimited input is read a line at a time, but one GeoJSON text is held
-in memory whole. If the first line is not JSON on its own, the whole input
-is read as one text, so line-delimited input with a broken first line is
-held whole too. A path has to be a regular file: to check a stream, pipe it
-to stdin.
+in memory whole, as parsed JSON, which takes many times its size: a 99 MB
+FeatureCollection of a million points peaked at 1.7 GB, and the same
+features one per line at 19 MB. To check a large FeatureCollection, stream
+its features to stdin one per line; only the features are checked then, not
+the FeatureCollection around them. `jq -c '.features[]'` holds the whole
+file too; its `--stream` form does not:
+
+```sh
+jq -cn --stream 'fromstream(2|truncate_stream(inputs | select(.[0][0] == "features")))' big.geojson \
+  | mapbox datasources validate-geojson
+```
+
+If the first line is not JSON on its own, the whole input is read as one
+text, so line-delimited input with a broken first line is held whole too. A
+path has to be a regular file: to check a stream, pipe it to stdin.
 
 Each feature is checked against [RFC 7946](https://www.rfc-editor.org/rfc/rfc7946):
 - its `type` is `"Feature"`;
@@ -1337,7 +1348,9 @@ members RFC 7946 does not define.
 Where neither RFC 7946 nor the API says, nothing is reported:
 - a geometry on its own is a GeoJSON text, and counts as one feature;
 - empty `coordinates` pass, since RFC 7946 lets a reader take them as a
-  null geometry;
+  null geometry. That is a geometry's own `coordinates`: a position, line
+  or linear ring inside them is held to the rules above, but a polygon in a
+  MultiPolygon may have no rings, since RFC 7946 sets no minimum for them;
 - blank lines pass;
 - any line may be any GeoJSON text, a FeatureCollection included;
 - the input may be an RFC 8142 sequence, with a record separator before

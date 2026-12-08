@@ -28,6 +28,10 @@ that may never merge. They are not releases and are not listed here.
   `datasources:list`, `datasources:read` and `datasources:write` scopes they
   need; log in again to get them. Existing logins and commands keep working
   as before.
+- The Linux binaries use mimalloc instead of musl's allocator, so reading
+  and printing a large response takes about half as long (a 40 MB style
+  went from about 630 ms to about 300 ms). Output and exit codes are
+  unchanged, and the macOS and Windows binaries are not affected.
 - `tilesets query --help` now says which values the API rejects. No flag
   is added or removed.
 - The telemetry event of a command that uses no token, such as `--version`,

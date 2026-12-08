@@ -22,6 +22,11 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- New `mapbox datasources upload <id> <file>` uploads a file to a
+  datasource, creating the datasource first if it doesn't exist. The file
+  goes up in parts of 50 MB, or `--part-size`, one at a time, then the
+  upload is committed and its state printed. `--operation` and `--branch`
+  pass through to the API.
 - New `mapbox datasources` command group, on the Interlaken API: `list`,
   `get`, `create`, `get-version`, `set-branch`, `delete-branch` and
   `upload-status`. `mapbox auth login` now also asks for the

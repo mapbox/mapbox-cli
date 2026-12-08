@@ -547,8 +547,9 @@ telling apart:
   `get-legacy-grid` and `get-legacy-tile` are the retired v1–v3 API, which
   cannot succeed with any token this CLI can hold; `datasources`' three
   upload steps (start, send a part, commit) only work in order, with the
-  upload id carried between them, so none is a command of its own.
-  `WITHHELD_OPERATIONS` in `src/spec.rs` keeps the reasons next to the names.
+  upload id carried between them, so none is a command of its own;
+  `datasources upload` sends all three. `WITHHELD_OPERATIONS` in
+  `src/spec.rs` keeps the reasons next to the names.
 - **Curated out of the spec itself.** `search`'s `suggest` and
   `retrieve/{id}` are in neither list — they were never written into
   `custom-openapi/search/openapi/search.yaml` to begin with, since both need
@@ -953,9 +954,9 @@ The data tilesets are built from, on the
 [Interlaken API](https://docs.mapbox.com/api/maps/interlaken/). Each upload
 to a datasource makes a numbered version, and named branches point at
 versions. A new datasource has no versions and no branches; an upload
-writes to `main` unless it names another branch. Seven operations.
-Uploading has none: its three steps are withheld, see
-[above](#api-command-groups).
+writes to `main` unless it names another branch. Seven operations, and
+`upload`, which sends the three upload steps that are withheld as commands
+of their own, see [above](#api-command-groups).
 
 `list` needs `datasources:list`; `get`, `get-version` and `upload-status`
 need `datasources:read`; `create`, `set-branch` and `delete-branch` need
@@ -1253,9 +1254,8 @@ mapbox datasources upload-status volcanoes 3fa85f64-5717-4562-b3fc-2c963f66afa6 
 
 #### Outputs
 
-This CLI can't start an upload yet, so the upload read here was started
-with the API directly: a two-point GeoJSON file, sent in one request. Once
-`completed`:
+The upload read here was started with the API directly: a two-point
+GeoJSON file, sent in one request. Once `completed`:
 
 <table>
 <tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
@@ -1289,6 +1289,65 @@ Tip: `-o json` for the response as the API sent it.
 
 Read straight after the upload started, `status` was `committed`,
 `ingested_chunks` was 0, and there was no `version`.
+
+### `mapbox datasources upload`
+
+Upload a file to a datasource, creating the datasource first if it doesn't
+exist. Requires `datasources:read` and `datasources:write`.
+
+The file is sent in parts, one at a time and in order, and the upload is
+then committed. A failed part stops the upload before the commit, so
+nothing is ingested; running the command again starts a new upload. A
+failed commit may still have queued the upload, so its error names the
+`upload-status` command to check before running again: with `append`, a
+second upload adds the data twice. Ingestion continues after the command
+returns, and `upload-status` reports on it. If the commit's answer already
+says the upload `failed` or needs a `retry`, the command exits with the
+error code `upload_failed`.
+
+A login's token is refreshed during a long upload when it is about to
+expire. A token from `--token` or `MAPBOX_ACCESS_TOKEN` is used as given.
+
+#### Parameters
+
+`<id>` is the datasource's id. `<file>` is the file to upload. Its format
+is read from the file itself: GeoJSON or line-delimited GeoJSON,
+gzip-compressed or not, or another common geospatial format such as KML,
+GPX or FlatGeobuf.
+
+| Parameter | Effect |
+| --- | --- |
+| `--operation <append\|overwrite>` | `append`, the default, adds the data to the branch. `overwrite` replaces the branch's contents. |
+| `--branch <branch>` | The branch to write to. Defaults to `main`. |
+| `--part-size <MB>` | The size of each part, from 5 to 5120 MB. Defaults to 50. |
+
+`--dry-run` prints every request the upload would send, one per part,
+without sending any.
+
+#### Examples
+
+```sh
+mapbox datasources upload earthquakes earthquakes.geojson --username user
+mapbox datasources upload earthquakes earthquakes.geojson.gz --username user \
+  --operation overwrite --branch staging
+```
+
+#### Outputs
+
+Not captured live. Progress goes to stderr, one line per part, after a
+line saying the datasource was created if it was:
+
+```text
+Created datasource earthquakes.
+Sending part 1 of 1 (0.3 MB)
+```
+
+The commit's answer goes to stdout. The API's documented response, which
+`-o text` renders as a field list:
+
+```json
+{"upload_id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","owner":"user","id":"earthquakes","upload_type":"multipart","operation":"append","branch":"main","status":"committed","total_chunks":1,"ingested_chunks":0,"created_at":"2026-11-10T18:41:55Z","updated_at":"2026-11-10T18:43:10Z"}
+```
 
 ---
 ## Directions

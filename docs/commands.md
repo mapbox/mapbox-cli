@@ -1297,13 +1297,18 @@ exist. Requires `datasources:read` and `datasources:write`.
 
 The file is sent in parts, one at a time and in order, and the upload is
 then committed. A failed part stops the upload before the commit, so
-nothing is ingested; running the command again starts a new upload. A
-failed commit may still have queued the upload, so its error names the
-`upload-status` command to check before running again: with `append`, a
-second upload adds the data twice. Ingestion continues after the command
-returns, and `upload-status` reports on it. If the commit's answer already
-says the upload `failed` or needs a `retry`, the command exits with the
-error code `upload_failed`.
+nothing is ingested. After a timeout, a `429` or a `5xx`, running the
+command again starts a new upload; after another `4xx`, such as a `422`
+for a format the API can't ingest, it would fail the same way. A commit
+that times out or gets a `5xx` or `409` may still have queued the upload,
+so its error names the `upload-status` command to check before running
+again: with `append`, a second upload adds the data twice. Ingestion
+continues after the command returns, and `upload-status` reports on it. If
+the commit's answer already says the upload `failed` or needs a `retry`,
+the command exits with the error code `upload_failed`.
+
+Each part and the commit have the 15-minute budget of a file transfer;
+the other requests have 60 seconds. `--timeout` sets all of them.
 
 A login's token is refreshed during a long upload when it is about to
 expire. A token from `--token` or `MAPBOX_ACCESS_TOKEN` is used as given.
@@ -1317,7 +1322,7 @@ GPX or FlatGeobuf.
 
 | Parameter | Effect |
 | --- | --- |
-| `--operation <append\|overwrite>` | `append`, the default, adds the data to the branch. `overwrite` replaces the branch's contents. |
+| `--operation <operation>` | `append`, the default, adds the data to the branch. `overwrite` replaces the branch's contents. |
 | `--branch <branch>` | The branch to write to. Defaults to `main`. |
 | `--part-size <MB>` | The size of each part, from 5 to 5120 MB. Defaults to 50. |
 
@@ -6069,7 +6074,8 @@ faults and are not:
 | `missing_path_parameters` | A `{username}`/`{owner}`/`{account}` placeholder went unresolved. |
 | `invalid_path_parameter` | A path parameter was `.` or `..`, which would move the request to a different endpoint. Other URL syntax in a path parameter (`/`, `?`, `#`, `\`) is percent-encoded rather than refused, so it names a segment instead of changing the URL's shape. |
 | `invalid_data` | `--data` was not valid JSON, or a `@<path>`/`@-` body was empty. |
-| `invalid_file` | A file could not be read: one named by `--file`, or one named by `--data @<path>`. Also a `@<path>` that is not valid UTF-8, which a JSON body has to be. |
+| `invalid_file` | A file could not be read: one named by `--file`, one named by `--data @<path>`, or the file given to `datasources upload`, which is also refused when it is empty. Also a `@<path>` that is not valid UTF-8, which a JSON body has to be. |
+| `upload_failed` | `datasources upload` committed, and the answer says the upload `failed` or needs a `retry`. The message carries the API's reason. |
 | `binary_response` | The response was bytes and stdout is a terminal. Redirect it to a file. |
 | `missing_subcommand` | A command group was named with no operation. |
 | `cancelled` | A delete was declined at the confirmation prompt, and nothing was sent; or `workflow run` was interrupted (Ctrl-C, or on Unix SIGTERM or SIGHUP), and the steps after the current one did not run. |

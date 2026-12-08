@@ -85,7 +85,6 @@ impl<'a> Steps<'a> {
         })
     }
 
-    /// The start step's query parameters a caller sets: all but `type`.
     fn flag_params(&self) -> impl Iterator<Item = &'a crate::spec::Parameter> {
         self.start
             .query_params
@@ -140,14 +139,12 @@ pub fn command(svc: &ServiceSpec) -> Option<Command> {
     Some(cmd)
 }
 
-/// One part of the file: where it starts and how long it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Part {
     offset: u64,
     len: u64,
 }
 
-/// The file split into parts of `part_size`, the last one shorter.
 fn parts(file_size: u64, part_size: u64) -> Vec<Part> {
     (0..file_size)
         .step_by(part_size as usize)
@@ -179,7 +176,6 @@ impl Token<'_> {
     }
 }
 
-/// The token, then what `MAPBOX_CLI_EXTRA_QUERY` adds to every request.
 fn with_token(token: Option<&str>, extra: &[(String, String)]) -> Vec<(String, String)> {
     token
         .map(|t| (ACCESS_TOKEN.to_string(), t.to_string()))
@@ -188,10 +184,14 @@ fn with_token(token: Option<&str>, extra: &[(String, String)]) -> Vec<(String, S
         .collect()
 }
 
+/// `auth_fix` adds the token's advice to a 401 or 403. It runs as each
+/// failure is built, ahead of what the upload adds about its own state, since
+/// an error's `fix` is only filled while it is empty.
 pub fn run(
     svc: &ServiceSpec,
     matches: &ArgMatches,
     mut token: Token<'_>,
+    auth_fix: &dyn Fn(anyhow::Error) -> anyhow::Error,
     username: Option<&str>,
     flags: RunFlags,
     mode: Mode,
@@ -259,6 +259,7 @@ pub fn run(
         flags,
         matches,
         username,
+        auth_fix,
     };
 
     let query = with_token(token.current(), &extra);
@@ -287,12 +288,13 @@ pub fn run(
         ));
         let body = part_body(path, *part)?;
         let query = with_token(token.current(), &extra);
+        let step = format!("Part {number} of {}", parts.len());
         let answer = sender
             .exchange("POST", &part_url, &query, Some(body), Payload::File)
-            .map_err(|err| not_committed(err, &upload_id, number, parts.len()))?;
+            .map_err(|err| not_committed(err, &upload_id, &step))?;
         if !answer.is_success() {
             let err = sender.failure(steps.part, &answer);
-            return Err(not_committed(err, &upload_id, number, parts.len()));
+            return Err(not_committed(err, &upload_id, &step));
         }
     }
 
@@ -306,7 +308,7 @@ pub fn run(
     let state = sender
         .exchange("POST", &commit_url, &query, None, Payload::File)
         .and_then(|answer| sender.json_or_fail(steps.commit, answer))
-        .map_err(|err| commit_unknown(err, id, &upload_id))?;
+        .map_err(|err| commit_failed(err, id, &upload_id))?;
 
     if let Some(status @ ("failed" | "retry")) = state["status"].as_str() {
         let why = match &state["error"] {
@@ -329,10 +331,18 @@ pub fn run(
     output::emit_value(mode, &state, None, Some(SERVICE), None)
 }
 
-/// A failed commit may still have queued the upload: a timeout or a 5xx can
-/// come after the work was accepted. Running the command again with `append`
-/// would then add the data twice, so point at the upload's status first.
-fn commit_unknown(err: anyhow::Error, id: &str, upload_id: &str) -> anyhow::Error {
+/// A commit that got no answer, a 5xx or a 409 may still have queued the
+/// upload, and running the command again with `append` would then add the
+/// data twice, so point at the upload's status first. Any other 4xx refused
+/// the commit.
+fn commit_failed(err: anyhow::Error, id: &str, upload_id: &str) -> anyhow::Error {
+    let refused = matches!(
+        err.downcast_ref::<CliError>().map(|cli| cli.status),
+        Some(Some(status @ 400..=499)) if status != 409
+    );
+    if refused {
+        return not_committed(err, upload_id, "Commit");
+    }
     let fix = format!(
         "Upload {upload_id} may have been committed anyway. Check its status before running \
          the command again: with `--operation append`, a second upload adds the data twice."
@@ -362,7 +372,6 @@ fn file_size(path: &Path) -> Result<u64> {
     Ok(metadata.len())
 }
 
-/// The part's bytes, read from the file as the request is sent.
 fn part_body(path: &Path, part: Part) -> Result<Body> {
     let mut file = File::open(path).map_err(|e| unreadable(path, &e.to_string()))?;
     file.seek(SeekFrom::Start(part.offset))
@@ -379,28 +388,25 @@ fn unreadable(path: &Path, why: &str) -> anyhow::Error {
     .into()
 }
 
-/// Says which part failed, and that the upload it belonged to is unfinished.
-fn not_committed(
-    err: anyhow::Error,
-    upload_id: &str,
-    number: usize,
-    total: usize,
-) -> anyhow::Error {
-    let fix = format!(
-        "Upload {upload_id} was not committed, so nothing was ingested. Run the command \
-         again to start a new upload."
-    );
+/// Running the command again starts a new upload, which only helps when the
+/// failure may not come back: a 422 for the file's format would.
+fn not_committed(err: anyhow::Error, upload_id: &str, step: &str) -> anyhow::Error {
+    let mut fix = format!("Upload {upload_id} was not committed, so nothing was ingested.");
+    let again = " Run the command again to start a new upload.";
     match err.downcast::<CliError>() {
         Ok(mut cli) => {
-            cli.message = format!("Part {number} of {total}: {}", cli.message);
-            // After any fix already there, such as raising `--timeout`.
+            if matches!(cli.status, None | Some(429 | 500..=599)) {
+                fix.push_str(again);
+            }
+            cli.message = format!("{step}: {}", cli.message);
+            // After any fix already there, such as the token's or raising `--timeout`.
             cli.fix = Some(match cli.fix.take() {
                 Some(earlier) => format!("{earlier} {fix}"),
                 None => fix,
             });
             cli.into()
         }
-        Err(err) => err.context(format!("Part {number} of {total}: {fix}")),
+        Err(err) => err.context(format!("{step}: {fix}{again}")),
     }
 }
 
@@ -426,6 +432,7 @@ struct Sender<'a> {
     flags: RunFlags,
     matches: &'a ArgMatches,
     username: Option<&'a str>,
+    auth_fix: &'a dyn Fn(anyhow::Error) -> anyhow::Error,
 }
 
 impl Sender<'_> {
@@ -504,10 +511,12 @@ impl Sender<'_> {
     }
 
     fn failure(&self, op: &Operation, answer: &Answer) -> anyhow::Error {
-        CliError::http(answer.status, &answer.text)
-            .with_request_id(answer.request_id.clone())
-            .with_remedy(self.remedy(op, answer))
-            .into()
+        (self.auth_fix)(
+            CliError::http(answer.status, &answer.text)
+                .with_request_id(answer.request_id.clone())
+                .with_remedy(self.remedy(op, answer))
+                .into(),
+        )
     }
 
     /// The shared advice where it fits. Its 400, 404 and 409 advice is about
@@ -523,7 +532,6 @@ impl Sender<'_> {
     }
 }
 
-/// A request a dry run says it would send.
 struct Planned {
     method: &'static str,
     url: String,
@@ -651,7 +659,6 @@ mod tests {
         svc
     }
 
-    /// One request as the server read it.
     struct Seen {
         line: String,
         head: String,
@@ -743,10 +750,16 @@ mod tests {
             token: Some("pk.test".to_string()),
             refresh: None,
         };
-        upload_with(svc, path, extra, token)
+        upload_with(svc, path, extra, token, &|err| err)
     }
 
-    fn upload_with(svc: &ServiceSpec, path: &Path, extra: &[&str], token: Token<'_>) -> Result<()> {
+    fn upload_with(
+        svc: &ServiceSpec,
+        path: &Path,
+        extra: &[&str],
+        token: Token<'_>,
+        auth_fix: &dyn Fn(anyhow::Error) -> anyhow::Error,
+    ) -> Result<()> {
         let mut argv = vec![
             "upload",
             "earthquakes",
@@ -767,6 +780,7 @@ mod tests {
             svc,
             &matches,
             token,
+            auth_fix,
             Some("user"),
             flags,
             Mode::Json { pretty: false },
@@ -851,7 +865,8 @@ mod tests {
         };
         let (server, base_url) = serve(vec![ok(), started(), ok(), committed()]);
         let path = file_of(10);
-        upload_with(&pointed_at(&base_url), &path, &[], token).expect("the upload succeeds");
+        upload_with(&pointed_at(&base_url), &path, &[], token, &|err| err)
+            .expect("the upload succeeds");
 
         let seen = server.join().expect("the server thread");
         // The GET and the start share the first; the part and the commit each
@@ -991,6 +1006,97 @@ mod tests {
         assert!(seen[5]
             .line
             .starts_with(&format!("POST {DATASOURCE}/uploads/{UPLOAD_ID}/commit?")));
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn answer(status: &'static str, message: &str) -> (&'static str, String) {
+        (status, format!(r#"{{"message":"{message}"}}"#))
+    }
+
+    fn fix_of(err: anyhow::Error) -> String {
+        err.downcast::<CliError>()
+            .expect("a CliError")
+            .fix
+            .expect("a fix")
+    }
+
+    #[test]
+    fn a_datasource_that_cannot_be_read_is_not_created() {
+        // One answer only: a create sent after the 403 would fail to connect.
+        let (server, base_url) = serve(vec![answer("403 Forbidden", "Forbidden")]);
+        let path = file_of(10);
+        let err = upload(&pointed_at(&base_url), &path, &[]).expect_err("the GET is refused");
+
+        let cli = err.downcast::<CliError>().expect("a CliError");
+        assert_eq!(cli.status, Some(403));
+        assert_eq!(server.join().expect("the server thread").len(), 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_part_refused_for_its_format_is_not_worth_running_again() {
+        let refused = answer("422 Unprocessable Entity", "Unsupported file format");
+        let (server, base_url) = serve(vec![ok(), started(), refused]);
+        let path = file_of(10);
+        let fix = fix_of(upload(&pointed_at(&base_url), &path, &[]).expect_err("refused"));
+
+        assert!(fix.contains("was not committed"), "{fix}");
+        assert!(!fix.contains("Run the command again"), "{fix}");
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_part_the_server_failed_says_to_run_again() {
+        let unavailable = answer("503 Service Unavailable", "Try later");
+        let (server, base_url) = serve(vec![ok(), started(), unavailable]);
+        let path = file_of(10);
+        let fix = fix_of(upload(&pointed_at(&base_url), &path, &[]).expect_err("a 503"));
+
+        assert!(fix.contains("Run the command again"), "{fix}");
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_refused_commit_says_the_upload_was_not_committed() {
+        let refused = answer("400 Bad Request", "Unknown key");
+        let (server, base_url) = serve(vec![ok(), started(), ok(), refused]);
+        let path = file_of(10);
+        let err = upload(&pointed_at(&base_url), &path, &[]).expect_err("the commit is refused");
+
+        let cli = err.downcast::<CliError>().expect("a CliError");
+        assert_eq!(cli.message, "Commit: Unknown key");
+        let fix = cli.fix.expect("a fix");
+        assert!(fix.contains("was not committed"), "{fix}");
+        assert!(!fix.contains("may have been committed"), "{fix}");
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_rejected_token_keeps_its_advice_ahead_of_the_upload_note() {
+        let auth_fix = |err: anyhow::Error| match err.downcast::<CliError>() {
+            Ok(cli) if cli.status == Some(401) => cli
+                .with_remedy(Remedy::default().with_fix("Log in again."))
+                .into(),
+            Ok(cli) => cli.into(),
+            Err(other) => other,
+        };
+        let token = Token {
+            token: Some("pk.test".to_string()),
+            refresh: None,
+        };
+        let rejected = answer("401 Unauthorized", "Not Authorized - Invalid Token");
+        let (server, base_url) = serve(vec![ok(), started(), rejected]);
+        let path = file_of(10);
+        let err = upload_with(&pointed_at(&base_url), &path, &[], token, &auth_fix)
+            .expect_err("the part's token is rejected");
+
+        let fix = fix_of(err);
+        assert!(fix.starts_with("Log in again."), "{fix}");
+        assert!(fix.contains("was not committed"), "{fix}");
+        server.join().expect("the server thread");
         let _ = std::fs::remove_file(path);
     }
 }

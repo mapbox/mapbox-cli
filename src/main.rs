@@ -1646,8 +1646,16 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
                 token,
                 refresh: from_login.then_some(&refresh as &dyn Fn() -> Option<String>),
             };
-            datasources_upload::run(svc, upload_matches, token, username.as_deref(), flags, mode)
-                .map_err(|e| auth::with_auth_fix(e, matches, use_login, profile))?
+            let auth_fix = |e: anyhow::Error| auth::with_auth_fix(e, matches, use_login, profile);
+            datasources_upload::run(
+                svc,
+                upload_matches,
+                token,
+                &auth_fix,
+                username.as_deref(),
+                flags,
+                mode,
+            )?
         }
         Some((svc_name, svc_matches)) => {
             let svc = specs

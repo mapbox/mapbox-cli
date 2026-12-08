@@ -1565,7 +1565,7 @@ fn collect_parameters(node: &Value, key: &str, full_spec: &Value) -> Vec<(Parame
 
     let mut result = vec![];
     for item in seq {
-        let resolved = if let Some(ref_str) = item["$ref"].as_str() {
+        let mut resolved = if let Some(ref_str) = item["$ref"].as_str() {
             match resolve_ref(full_spec, ref_str) {
                 Some(v) => v.clone(),
                 None => continue,
@@ -1573,6 +1573,14 @@ fn collect_parameters(node: &Value, key: &str, full_spec: &Value) -> Vec<(Parame
         } else {
             item.clone()
         };
+        // The schema can be a `$ref` too (Tilesets API v2's `visibility` →
+        // `Visibility`), and its `type` and `enum` are in the target.
+        if let Some(target) = resolved["schema"]["$ref"]
+            .as_str()
+            .and_then(|ref_str| resolve_ref(full_spec, ref_str))
+        {
+            resolved["schema"] = target.clone();
+        }
 
         if let Some(param) = parse_parameter(&resolved) {
             result.push((param, resolved["in"].as_str() == Some("header")));
@@ -1984,6 +1992,31 @@ paths:
             "the detail side has to be a command, or the assertion below              would hold for the wrong reason"
         );
         assert!(operation(&svc, "get-font-file").listing.is_none());
+    }
+
+    #[test]
+    fn a_parameter_schema_given_by_reference_keeps_its_enum() {
+        let spec = r#"
+openapi: 3.0.0
+info: {title: Test, version: "1"}
+servers: [{url: "https://example.com"}]
+paths:
+  /things:
+    get:
+      operationId: listThings
+      parameters:
+        - {name: visibility, in: query, schema: {$ref: '#/components/schemas/Visibility'}}
+        - {name: limit, in: query, schema: {$ref: '#/components/schemas/Limit'}}
+      responses: {"200": {description: ok}}
+components:
+  schemas:
+    Visibility: {type: string, enum: [public, private]}
+    Limit: {type: integer}
+"#;
+        let svc = parse_spec("test", spec).expect("the spec parses");
+        let params = &svc.operations[0].query_params;
+        assert_eq!(params[0].enum_values, ["public", "private"]);
+        assert!(matches!(params[1].numeric, Some(Numeric::Integer)));
     }
 
     /// `/tokens/v2` extended by `{username}` is another listing, not a way to

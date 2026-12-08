@@ -1203,7 +1203,7 @@ terminal, like every `DELETE`; `--yes` skips it.
 #### Parameters
 
 `<id>` is the datasource's id and `<branch>` the branch to delete. `main`
-can't be deleted: the API documents a 409 for it.
+can't be deleted: the API answers 409 and leaves it in place.
 
 `--dry-run` prints the request without sending it and without asking.
 

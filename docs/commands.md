@@ -3547,7 +3547,8 @@ mapbox tilesets delete trees --username user
 #### Outputs
 
 The API answers `204` with no body, which the CLI confirms the way it does
-every other delete. The text line is from the live run:
+every other delete. The text line is from the live run; the JSON line is
+what the CLI prints for any `204`:
 
 <table>
 <tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>

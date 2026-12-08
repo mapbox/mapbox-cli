@@ -994,9 +994,13 @@ fn tilesets_publish_without_a_quote_sends_no_header() {
 #[test]
 fn tilesets_publish_refuses_a_quote_no_header_can_carry() {
     let config = config_dir("tilesets-publish-bad-quote");
+    // `-o text`: JSON escapes the `\r` on its own, so only text shows
+    // whether the error does.
     let out = run(
         &config,
         &[
+            "-o",
+            "text",
             "--username",
             "zz-clitest",
             "--token",
@@ -1012,5 +1016,6 @@ fn tilesets_publish_refuses_a_quote_no_header_can_carry() {
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(stdout(&out).is_empty());
     // Echoed raw, the `\r` would return the cursor and hide the error.
-    assert!(!stderr(&out).contains('\r'), "{:?}", stderr(&out));
+    let err = stderr(&out);
+    assert!(!err.contains('\r') && err.contains(r#""abc\r""#), "{err:?}");
 }

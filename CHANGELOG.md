@@ -22,6 +22,14 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- New `mapbox datasources validate-geojson` checks a GeoJSON file, or stdin,
+  before an upload. It checks the input against RFC 7946 and the formats the
+  Datasources API reads: GeoJSON or line-delimited GeoJSON, plain or
+  gzip-compressed. The API drops a feature it cannot ingest with a warning
+  rather than failing the upload, so this tells you first. At the first
+  invalid feature it exits 1 with the error code `invalid_geojson` and names
+  the feature's index. It makes no request and needs no token. No existing
+  command changes.
 - New `mapbox datasources` command group, on the Interlaken API: `list`,
   `get`, `create`, `get-version`, `set-branch`, `delete-branch` and
   `upload-status`. `mapbox auth login` now also asks for the

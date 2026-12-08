@@ -425,6 +425,16 @@ fn commands(app: &Command, specs: &[ServiceSpec], path: &[String]) -> Vec<Comman
                 out.push(api_command(app, svc, op));
             }
         }
+        // Hand-written, in an API group rather than a group of its own.
+        if svc.name == crate::validate_geojson::GROUP
+            && (wanted_path.is_empty() || wanted_path == [crate::validate_geojson::COMMAND])
+        {
+            out.extend(builtin_command_in(
+                app,
+                &svc.name,
+                crate::validate_geojson::COMMAND,
+            ));
+        }
     }
 
     if wants("auth") {
@@ -856,23 +866,33 @@ fn builtin_commands(app: &Command, group: &str, wanted: Option<&str>) -> Vec<Com
     parent
         .get_subcommands()
         .filter(|cmd| wanted.is_none_or(|w| w == cmd.get_name()))
-        .map(|cmd| CommandEntry {
-            command: format!("mapbox {group} {}", cmd.get_name()),
-            service: group.to_string(),
-            name: cmd.get_name().to_string(),
-            kind: Kind::Builtin,
-            summary: about(cmd),
-            description: long_about(cmd),
-            deprecated: crate::deprecation::find(&crate::deprecation::path(group, cmd.get_name()))
-                .is_some(),
-            request: None,
-            detail_command: None,
-            forwards_to: None,
-            note: None,
-            aliases: vec![],
-            arguments: own_arguments(cmd),
-        })
+        .map(|cmd| builtin_entry(group, cmd))
         .collect()
+}
+
+/// One hand-written command in a group whose other commands are API ones.
+fn builtin_command_in(app: &Command, group: &str, name: &str) -> Option<CommandEntry> {
+    let cmd = app.find_subcommand(group)?.find_subcommand(name)?;
+    Some(builtin_entry(group, cmd))
+}
+
+fn builtin_entry(group: &str, cmd: &Command) -> CommandEntry {
+    CommandEntry {
+        command: format!("mapbox {group} {}", cmd.get_name()),
+        service: group.to_string(),
+        name: cmd.get_name().to_string(),
+        kind: Kind::Builtin,
+        summary: about(cmd),
+        description: long_about(cmd),
+        deprecated: crate::deprecation::find(&crate::deprecation::path(group, cmd.get_name()))
+            .is_some(),
+        request: None,
+        detail_command: None,
+        forwards_to: None,
+        note: None,
+        aliases: vec![],
+        arguments: own_arguments(cmd),
+    }
 }
 
 /// What a hand-written command declares for itself — the globals belong to

@@ -67,6 +67,7 @@ mod telemetry_sink;
 mod tilesets_cli;
 mod uninstall;
 mod update_check;
+mod validate_geojson;
 mod workflow;
 
 use output::{CliError, Mode};
@@ -561,7 +562,14 @@ fn build_service_command(svc: &ServiceSpec) -> Command {
         cmd = cmd.long_about(with_docs_link(markdown::render(desc), &svc.name));
     }
 
-    attach_operations(cmd, &svc.name, &exposed, 0)
+    let cmd = attach_operations(cmd, &svc.name, &exposed, 0);
+    // Hand-written and local, but it belongs with the commands whose uploads
+    // it checks.
+    if svc.name == validate_geojson::GROUP {
+        cmd.subcommand(validate_geojson::command())
+    } else {
+        cmd
+    }
 }
 
 fn build_app(specs: &[ServiceSpec]) -> Command {
@@ -1404,16 +1412,22 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
     // `--id` is global so that every API command takes it, but only the
     // executor reads it. Anywhere else it was ignored, and `history show
     // --id x` printed the newest run as if it were `x`.
-    if matches.get_one::<String>(output::FILTER_ARG).is_some()
-        && !matches
-            .subcommand_name()
-            .is_some_and(|name| specs.iter().any(|svc| svc.name == name))
-    {
+    let api_command = matches
+        .subcommand_name()
+        .is_some_and(|name| specs.iter().any(|svc| svc.name == name))
+        && validate_geojson_matches(matches).is_none();
+    if matches.get_one::<String>(output::FILTER_ARG).is_some() && !api_command {
         return Err(CliError::new(
             "usage",
             "`--id` only applies to an API command that returns a list.",
         )
         .into());
+    }
+
+    // Ahead of the generic service arm, which would look for an operation by
+    // this name. It reads a file and makes no request, so it needs no token.
+    if let Some(own) = validate_geojson_matches(matches) {
+        return validate_geojson::run(own, mode);
     }
 
     match matches.subcommand() {
@@ -1772,6 +1786,13 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
     }
 
     Ok(())
+}
+
+/// `datasources validate-geojson`'s own matches, when that is the command.
+fn validate_geojson_matches(matches: &ArgMatches) -> Option<&ArgMatches> {
+    matches
+        .subcommand_matches(validate_geojson::GROUP)?
+        .subcommand_matches(validate_geojson::COMMAND)
 }
 
 /// How [`try_cli_token`] ended.

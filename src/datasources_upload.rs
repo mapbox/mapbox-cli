@@ -19,8 +19,9 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{value_parser, Arg, ArgMatches, Command};
 use reqwest::blocking::{Body, Client, RequestBuilder};
 use serde_json::{json, Value};
@@ -50,12 +51,26 @@ const REDACTED: &str = "<redacted>";
 /// Stands in for the upload id in a dry run, which never gets one.
 const UPLOAD_ID_PLACEHOLDER: &str = "<upload-id>";
 
-const MB: u64 = 1024 * 1024;
-const DEFAULT_PART_SIZE_MB: u64 = 50;
+/// Sends every request to this base URL instead of the spec's, so
+/// `tests/datasources_upload.rs` can run the command against a loopback
+/// server. A production build ignores it, see `http::url_override`.
+const BASE_URL_ENV: &str = "MAPBOX_INTERNAL_DATASOURCES_URL";
+
+/// A 2xx answer this can't use: a body that isn't JSON, or a start with no
+/// upload id.
+const UNEXPECTED_RESPONSE: &str = "unexpected_response";
+
+const MIB: u64 = 1024 * 1024;
+const DEFAULT_PART_SIZE_MIB: u64 = 50;
 /// api-sources stores the parts as an S3 multipart upload. S3 refuses a part
-/// under 5 MB unless it is the last one, and any part over 5 GB.
-const MIN_PART_SIZE_MB: u64 = 5;
-const MAX_PART_SIZE_MB: u64 = 5 * 1024;
+/// under 5 MiB unless it is the last one, and any part over 5 GiB.
+const MIN_PART_SIZE_MIB: u64 = 5;
+const MAX_PART_SIZE_MIB: u64 = 5 * 1024;
+
+/// 1 Mbit/s, the uplink `http::TRANSFER_TIMEOUT` is sized for (about 110 MB
+/// in its 15 minutes). A part over that size gets time at the same rate
+/// rather than a budget a 5 GiB part could only meet at about 47 Mbit/s.
+const SLOWEST_UPLINK_BYTES_PER_SECOND: u64 = 125_000;
 
 /// The spec operations an upload sends, by their `x-mapbox-cli-command`.
 struct Steps<'a> {
@@ -126,10 +141,10 @@ pub fn command(svc: &ServiceSpec) -> Option<Command> {
         .arg(
             Arg::new(PART_SIZE_ARG)
                 .long(PART_SIZE_ARG)
-                .value_name("MB")
-                .value_parser(value_parser!(u64).range(MIN_PART_SIZE_MB..=MAX_PART_SIZE_MB))
-                .default_value(DEFAULT_PART_SIZE_MB.to_string())
-                .help("Size of each part in MB, from 5 to 5120"),
+                .value_name("MiB")
+                .value_parser(value_parser!(u64).range(MIN_PART_SIZE_MIB..=MAX_PART_SIZE_MIB))
+                .default_value(DEFAULT_PART_SIZE_MIB.to_string())
+                .help("Size of each part in MiB, from 5 to 5120"),
         )
         .arg(executor::dry_run_arg(DRY_RUN_HELP));
 
@@ -143,6 +158,16 @@ pub fn command(svc: &ServiceSpec) -> Option<Command> {
 struct Part {
     offset: u64,
     len: u64,
+}
+
+/// The budget for sending one part, when `--timeout` or `MAPBOX_TIMEOUT`
+/// named none.
+fn part_budget(asked: Option<Duration>, part_len: u64) -> Duration {
+    asked.unwrap_or_else(|| {
+        http::TRANSFER_TIMEOUT.max(Duration::from_secs(
+            part_len / SLOWEST_UPLINK_BYTES_PER_SECOND,
+        ))
+    })
 }
 
 fn parts(file_size: u64, part_size: u64) -> Vec<Part> {
@@ -196,6 +221,8 @@ pub fn run(
     flags: RunFlags,
     mode: Mode,
 ) -> Result<()> {
+    let redirected = http::url_override(BASE_URL_ENV).map(|base| pointed_at(svc, &base));
+    let svc = redirected.as_ref().unwrap_or(svc);
     let steps = Steps::of(svc).expect("`upload` is only a command when the spec has every step");
     let id = matches
         .get_one::<String>(ID_ARG)
@@ -207,9 +234,10 @@ pub fn run(
         .get_one::<u64>(PART_SIZE_ARG)
         .copied()
         .expect("--part-size has a default")
-        * MB;
+        * MIB;
 
-    let parts = parts(file_size(path)?, part_size);
+    let size = file_size(path)?;
+    let parts = parts(size, part_size);
 
     let datasource_url = executor::operation_url(steps.get, username, &[(ID_ARG, id)])?;
     let create_url = executor::operation_url(steps.create, username, &[(ID_ARG, id)])?;
@@ -266,13 +294,29 @@ pub fn run(
     sender.ensure_datasource(&steps, id, &datasource_url, &create_url, &query)?;
 
     let start_query = [query, start_params].concat();
-    let started = sender.exchange("POST", &start_url, &start_query, None, Payload::Bounded)?;
-    let started = sender.json_or_fail(steps.start, started)?;
-    let upload_id = started["upload_id"]
-        .as_str()
-        .filter(|upload_id| !upload_id.is_empty())
-        .context("The API started the upload but returned no upload_id")?
-        .to_string();
+    let answer = sender.exchange(
+        "POST",
+        &start_url,
+        &start_query,
+        None,
+        sender.budget(Payload::Bounded),
+    )?;
+    let request_id = answer.request_id.clone();
+    let started = sender
+        .json_or_fail(steps.start, answer)
+        .map_err(unusable_start)?;
+    let upload_id = match started["upload_id"].as_str() {
+        Some(upload_id) if !upload_id.is_empty() => upload_id.to_string(),
+        _ => {
+            let mut err = CliError::new(
+                UNEXPECTED_RESPONSE,
+                "The API started an upload but returned no upload_id",
+            )
+            .with_request_id(request_id);
+            err.body = Some(started);
+            return Err(unusable_start(err.into()));
+        }
+    };
 
     let part_url = executor::operation_url(
         steps.part,
@@ -284,18 +328,34 @@ pub fn run(
         output::progress(&format!(
             "Sending part {number} of {} ({})",
             parts.len(),
-            megabytes(part.len)
+            mebibytes(part.len)
         ));
         let body = part_body(path, *part)?;
         let query = with_token(token.current(), &extra);
         let step = format!("Part {number} of {}", parts.len());
+        let budget = part_budget(flags.timeout, part.len);
         let answer = sender
-            .exchange("POST", &part_url, &query, Some(body), Payload::File)
+            .exchange("POST", &part_url, &query, Some(body), budget)
             .map_err(|err| not_committed(err, &upload_id, &step))?;
         if !answer.is_success() {
             let err = sender.failure(steps.part, &answer);
             return Err(not_committed(err, &upload_id, &step));
         }
+    }
+
+    // Parts were planned from the size at the start, so bytes added since,
+    // by a file still being written, would be left out and the commit would
+    // ingest a truncated last record.
+    let now = file_size(path).map_err(|err| not_committed(err, &upload_id, "Commit"))?;
+    if now != size {
+        let err = CliError::new(
+            "invalid_file",
+            format!(
+                "`{}` changed size during the upload, from {size} to {now} bytes",
+                path.display()
+            ),
+        );
+        return Err(not_committed(err.into(), &upload_id, "Commit"));
     }
 
     let commit_url = executor::operation_url(
@@ -306,7 +366,13 @@ pub fn run(
     let query = with_token(token.current(), &extra);
     // The File budget: the commit assembles and checks the whole file.
     let state = sender
-        .exchange("POST", &commit_url, &query, None, Payload::File)
+        .exchange(
+            "POST",
+            &commit_url,
+            &query,
+            None,
+            sender.budget(Payload::File),
+        )
         .and_then(|answer| sender.json_or_fail(steps.commit, answer))
         .map_err(|err| commit_failed(err, id, &upload_id))?;
 
@@ -333,20 +399,24 @@ pub fn run(
 
 /// A commit that got no answer, a 5xx or a 409 may still have queued the
 /// upload, and running the command again with `append` would then add the
-/// data twice, so point at the upload's status first. Any other 4xx refused
-/// the commit.
+/// data twice, so point at the upload's status first. A 2xx this couldn't
+/// read did queue it. Any other 4xx refused the commit.
 fn commit_failed(err: anyhow::Error, id: &str, upload_id: &str) -> anyhow::Error {
-    let refused = matches!(
-        err.downcast_ref::<CliError>().map(|cli| cli.status),
-        Some(Some(status @ 400..=499)) if status != 409
-    );
-    if refused {
-        return not_committed(err, upload_id, "Commit");
-    }
-    let fix = format!(
-        "Upload {upload_id} may have been committed anyway. Check its status before running \
-         the command again: with `--operation append`, a second upload adds the data twice."
-    );
+    let fix = match err.downcast_ref::<CliError>().and_then(|cli| cli.status) {
+        Some(status @ 400..=499) if status != 409 => {
+            return not_committed(err, upload_id, "Commit")
+        }
+        Some(200..=299) => format!(
+            "The API accepted the commit, so upload {upload_id} is committed. Check its \
+             status rather than running the command again, which would upload the data a \
+             second time."
+        ),
+        _ => format!(
+            "Upload {upload_id} may have been committed anyway. Check its status before \
+             running the command again: with `--operation append`, a second upload adds the \
+             data twice."
+        ),
+    };
     let action = format!("mapbox {SERVICE} upload-status {id} {upload_id}");
     match err.downcast::<CliError>() {
         Ok(mut cli) => {
@@ -357,6 +427,24 @@ fn commit_failed(err: anyhow::Error, id: &str, upload_id: &str) -> anyhow::Error
                 .into()
         }
         Err(err) => err.context(format!("Commit: {fix} Run `{action}`.")),
+    }
+}
+
+/// A start the API answered with 2xx but this can't continue from. The
+/// upload it made, if any, is never committed.
+fn unusable_start(err: anyhow::Error) -> anyhow::Error {
+    match err.downcast::<CliError>() {
+        Ok(mut cli) if cli.code == UNEXPECTED_RESPONSE => {
+            cli.message = format!("Start: {}", cli.message);
+            cli.fix = Some(
+                "Nothing was ingested: an upload is ingested only once it is committed, and \
+                 this one can't be without its id."
+                    .to_string(),
+            );
+            cli.into()
+        }
+        Ok(cli) => cli.into(),
+        Err(err) => err,
     }
 }
 
@@ -410,8 +498,17 @@ fn not_committed(err: anyhow::Error, upload_id: &str, step: &str) -> anyhow::Err
     }
 }
 
-fn megabytes(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / MB as f64)
+fn mebibytes(bytes: u64) -> String {
+    format!("{:.1} MiB", bytes as f64 / MIB as f64)
+}
+
+/// `svc` with every request sent to `base_url` instead.
+fn pointed_at(svc: &ServiceSpec, base_url: &str) -> ServiceSpec {
+    let mut svc = svc.clone();
+    for op in &mut svc.operations {
+        op.base_url = base_url.to_string();
+    }
+    svc
 }
 
 /// One request's answer, read whole: every one an upload makes is small.
@@ -444,7 +541,13 @@ impl Sender<'_> {
         create_url: &str,
         query: &[(String, String)],
     ) -> Result<()> {
-        let found = self.exchange("GET", datasource_url, query, None, Payload::Bounded)?;
+        let found = self.exchange(
+            "GET",
+            datasource_url,
+            query,
+            None,
+            self.budget(Payload::Bounded),
+        )?;
         if found.is_success() {
             return Ok(());
         }
@@ -452,7 +555,13 @@ impl Sender<'_> {
             return Err(self.failure(steps.get, &found));
         }
 
-        let created = self.exchange("POST", create_url, query, None, Payload::Bounded)?;
+        let created = self.exchange(
+            "POST",
+            create_url,
+            query,
+            None,
+            self.budget(Payload::Bounded),
+        )?;
         match created.status {
             200..=299 => {
                 output::progress(&format!("Created datasource {id}."));
@@ -464,13 +573,17 @@ impl Sender<'_> {
         }
     }
 
+    fn budget(&self, payload: Payload) -> Duration {
+        http::budget(self.flags.timeout, payload)
+    }
+
     fn exchange(
         &self,
         method: &str,
         url: &str,
         query: &[(String, String)],
         body: Option<Body>,
-        payload: Payload,
+        timeout: Duration,
     ) -> Result<Answer> {
         if self.flags.debug {
             eprintln!("[debug] {method} {}", executor::redacted_url(url, query));
@@ -480,7 +593,7 @@ impl Sender<'_> {
             _ => self.client.post(url),
         }
         .query(query)
-        .timeout(http::budget(self.flags.timeout, payload));
+        .timeout(timeout);
         if let Some(body) = body {
             request = request
                 .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
@@ -506,7 +619,17 @@ impl Sender<'_> {
             return Err(self.failure(op, &answer));
         }
         serde_json::from_str(&answer.text).map_err(|e| {
-            anyhow::anyhow!("The Datasources API returned a body that isn't JSON: {e}")
+            let mut err = CliError::new(
+                UNEXPECTED_RESPONSE,
+                format!(
+                    "The API answered {} with a body that isn't JSON: {e}",
+                    answer.status
+                ),
+            )
+            .with_request_id(answer.request_id.clone());
+            err.status = Some(answer.status);
+            err.body_text = Some(answer.text.trim().to_string()).filter(|text| !text.is_empty());
+            err.into()
         })
     }
 
@@ -572,7 +695,7 @@ fn describe(mode: Mode, path: &Path, parts: &[Part], planned: &[Planned]) -> Res
     let mut text = format!(
         "Dry run — nothing was sent.\n{} ({}) in {} part{}:",
         path.display(),
-        megabytes(total),
+        mebibytes(total),
         parts.len(),
         if parts.len() == 1 { "" } else { "s" }
     );
@@ -652,11 +775,7 @@ mod tests {
 
     /// The bundled spec with every request sent to `base_url` instead.
     fn pointed_at(base_url: &str) -> ServiceSpec {
-        let mut svc = bundled();
-        for op in &mut svc.operations {
-            op.base_url = base_url.to_string();
-        }
-        svc
+        super::pointed_at(&bundled(), base_url)
     }
 
     struct Seen {
@@ -665,10 +784,24 @@ mod tests {
         body: Vec<u8>,
     }
 
+    /// In place of a status: close the connection without answering.
+    const HANG_UP: &str = "hang up";
+    /// In place of a status: answer nothing until the client gives up.
+    const STALL: &str = "stall";
+
     /// Answers one request per connection with each response in turn, and
     /// returns what it was sent. `Connection: close` keeps it to one request
     /// a connection, so the order it accepts them in is the order they came.
     fn serve(responses: Vec<(&'static str, String)>) -> (JoinHandle<Vec<Seen>>, String) {
+        serve_with(responses, |_| {})
+    }
+
+    /// [`serve`], calling `meanwhile` with each request's index after reading
+    /// it and before answering.
+    fn serve_with(
+        responses: Vec<(&'static str, String)>,
+        meanwhile: impl Fn(usize) + Send + 'static,
+    ) -> (JoinHandle<Vec<Seen>>, String) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
         let addr = listener.local_addr().expect("the bound address");
         let server = std::thread::spawn(move || {
@@ -697,13 +830,24 @@ mod tests {
                 reader
                     .read_exact(&mut request_body)
                     .expect("the request body");
+                meanwhile(seen.len());
+                let answered = match status {
+                    HANG_UP => false,
+                    STALL => {
+                        std::thread::sleep(Duration::from_secs(3));
+                        false
+                    }
+                    _ => true,
+                };
                 let response = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nx-request-id: req-{}\r\nContent-Length: {}\r\n\r\n{body}",
                     seen.len() + 1,
                     body.len()
                 );
                 let mut stream = reader.into_inner();
-                let _ = stream.write_all(response.as_bytes());
+                if answered {
+                    let _ = stream.write_all(response.as_bytes());
+                }
                 seen.push(Seen {
                     line: line.trim_end().to_string(),
                     head,
@@ -760,6 +904,17 @@ mod tests {
         token: Token<'_>,
         auth_fix: &dyn Fn(anyhow::Error) -> anyhow::Error,
     ) -> Result<()> {
+        upload_within(svc, path, extra, token, auth_fix, Duration::from_secs(20))
+    }
+
+    fn upload_within(
+        svc: &ServiceSpec,
+        path: &Path,
+        extra: &[&str],
+        token: Token<'_>,
+        auth_fix: &dyn Fn(anyhow::Error) -> anyhow::Error,
+        timeout: Duration,
+    ) -> Result<()> {
         let mut argv = vec![
             "upload",
             "earthquakes",
@@ -773,7 +928,7 @@ mod tests {
             debug: false,
             assume_yes: true,
             dry_run: false,
-            timeout: Some(Duration::from_secs(20)),
+            timeout: Some(timeout),
             referer: None,
         };
         run(
@@ -986,14 +1141,14 @@ mod tests {
 
     #[test]
     fn several_parts_go_in_file_order_then_commit() {
-        let len = (11 * MB) as usize;
+        let len = (11 * MIB) as usize;
         let (server, base_url) = serve(vec![ok(), started(), ok(), ok(), ok(), committed()]);
         let path = file_of(len);
         upload(&pointed_at(&base_url), &path, &["--part-size", "5"]).expect("the upload succeeds");
 
         let seen = server.join().expect("the server thread");
         let file = std::fs::read(&path).expect("the test file");
-        let five = (5 * MB) as usize;
+        let five = (5 * MIB) as usize;
         let expected = [&file[..five], &file[five..2 * five], &file[2 * five..]];
         for (n, want) in expected.iter().enumerate() {
             let part = &seen[2 + n];
@@ -1096,6 +1251,197 @@ mod tests {
         let fix = fix_of(err);
         assert!(fix.starts_with("Log in again."), "{fix}");
         assert!(fix.contains("was not committed"), "{fix}");
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_file(path);
+    }
+    fn cli_error(err: anyhow::Error) -> CliError {
+        err.downcast::<CliError>().expect("a CliError")
+    }
+
+    fn pk_test() -> Token<'static> {
+        Token {
+            token: Some("pk.test".to_string()),
+            refresh: None,
+        }
+    }
+
+    #[test]
+    fn a_part_budget_grows_with_the_part_past_the_transfer_budget() {
+        assert_eq!(
+            part_budget(None, DEFAULT_PART_SIZE_MIB * MIB),
+            http::TRANSFER_TIMEOUT
+        );
+        let largest = part_budget(None, MAX_PART_SIZE_MIB * MIB);
+        // 5 GiB at 1 Mbit/s.
+        assert_eq!(largest, Duration::from_secs(42_949));
+        let asked = Duration::from_secs(30);
+        assert_eq!(part_budget(Some(asked), MAX_PART_SIZE_MIB * MIB), asked);
+    }
+
+    #[test]
+    fn a_part_that_got_no_answer_says_to_run_again() {
+        let (server, base_url) = serve(vec![ok(), started(), (HANG_UP, String::new())]);
+        let path = file_of(10);
+        let cli = cli_error(upload(&pointed_at(&base_url), &path, &[]).expect_err("no answer"));
+
+        assert_eq!(cli.code, "request_failed");
+        assert_eq!(cli.status, None);
+        assert!(cli.message.starts_with("Part 1 of 1: "), "{}", cli.message);
+        let fix = cli.fix.expect("a fix");
+        assert!(fix.contains("was not committed"), "{fix}");
+        assert!(fix.contains("Run the command again"), "{fix}");
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_part_that_timed_out_says_to_raise_the_timeout_and_run_again() {
+        let (server, base_url) = serve(vec![ok(), started(), (STALL, String::new())]);
+        let path = file_of(10);
+        let err = upload_within(
+            &pointed_at(&base_url),
+            &path,
+            &[],
+            pk_test(),
+            &|err| err,
+            Duration::from_secs(1),
+        )
+        .expect_err("the part times out");
+
+        let cli = cli_error(err);
+        assert_eq!(cli.code, "request_timed_out");
+        let fix = cli.fix.expect("a fix");
+        assert!(fix.contains("--timeout"), "{fix}");
+        assert!(fix.contains("Run the command again"), "{fix}");
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_commit_that_got_no_answer_names_the_upload_to_check() {
+        let (server, base_url) = serve(vec![ok(), started(), ok(), (HANG_UP, String::new())]);
+        let path = file_of(10);
+        let cli = cli_error(upload(&pointed_at(&base_url), &path, &[]).expect_err("no answer"));
+
+        assert_eq!(cli.code, "request_failed");
+        assert!(cli.message.starts_with("Commit: "), "{}", cli.message);
+        let fix = cli.fix.expect("a fix");
+        assert!(fix.contains("may have been committed"), "{fix}");
+        assert!(
+            cli.next_actions.contains(&format!(
+                "mapbox datasources upload-status earthquakes {UPLOAD_ID}"
+            )),
+            "{:?}",
+            cli.next_actions
+        );
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn an_empty_file_or_a_directory_is_refused_before_anything_is_sent() {
+        // Nothing listens on the discard port, so a request sent would fail
+        // with a different error.
+        let svc = pointed_at("http://127.0.0.1:9");
+        let empty = file_of(0);
+        let cli = cli_error(upload(&svc, &empty, &[]).expect_err("an empty file"));
+        assert_eq!(cli.code, "invalid_file");
+        assert!(
+            cli.message.ends_with("the file is empty"),
+            "{}",
+            cli.message
+        );
+        let _ = std::fs::remove_file(empty);
+
+        let cli = cli_error(upload(&svc, &std::env::temp_dir(), &[]).expect_err("a directory"));
+        assert_eq!(cli.code, "invalid_file");
+        assert!(cli.message.ends_with("not a file"), "{}", cli.message);
+    }
+
+    #[test]
+    fn a_part_answered_429_says_to_run_again_and_409_does_not() {
+        for (status, again) in [("429 Too Many Requests", true), ("409 Conflict", false)] {
+            let (server, base_url) = serve(vec![ok(), started(), answer(status, "No")]);
+            let path = file_of(10);
+            let fix = fix_of(upload(&pointed_at(&base_url), &path, &[]).expect_err(status));
+
+            assert!(fix.contains("was not committed"), "{status}: {fix}");
+            assert_eq!(
+                fix.contains("Run the command again"),
+                again,
+                "{status}: {fix}"
+            );
+            server.join().expect("the server thread");
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn a_file_that_grew_during_the_upload_is_not_committed() {
+        let path = file_of(10);
+        let growing = path.clone();
+        // Three answers only: a commit sent after the size changed would fail
+        // to connect, so the error checked below would be a different one.
+        let (server, base_url) = serve_with(vec![ok(), started(), ok()], move |n| {
+            if n == 2 {
+                let mut file = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&growing)
+                    .expect("the test file");
+                file.write_all(b"more").expect("append to the test file");
+            }
+        });
+        let cli = cli_error(upload(&pointed_at(&base_url), &path, &[]).expect_err("it grew"));
+
+        assert_eq!(cli.code, "invalid_file");
+        assert!(
+            cli.message.contains("from 10 to 14 bytes"),
+            "{}",
+            cli.message
+        );
+        assert!(cli.fix.expect("a fix").contains("was not committed"));
+        assert_eq!(server.join().expect("the server thread").len(), 3);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_commit_accepted_with_a_body_that_isnt_json_says_it_was_committed() {
+        let accepted = ("202 Accepted", "Accepted".to_string());
+        let (server, base_url) = serve(vec![ok(), started(), ok(), accepted]);
+        let path = file_of(10);
+        let cli = cli_error(upload(&pointed_at(&base_url), &path, &[]).expect_err("not JSON"));
+
+        assert_eq!(cli.code, UNEXPECTED_RESPONSE);
+        assert_eq!(cli.status, Some(202));
+        assert_eq!(cli.body_text.as_deref(), Some("Accepted"));
+        assert_eq!(cli.request_id.as_deref(), Some("req-4"));
+        let fix = cli.fix.expect("a fix");
+        assert!(fix.contains(&format!("{UPLOAD_ID} is committed")), "{fix}");
+        assert!(!fix.contains("may have been"), "{fix}");
+        assert!(
+            cli.next_actions.contains(&format!(
+                "mapbox datasources upload-status earthquakes {UPLOAD_ID}"
+            )),
+            "{:?}",
+            cli.next_actions
+        );
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_start_with_no_upload_id_shows_what_the_api_sent() {
+        let no_id = ("200 OK", r#"{"upload_type":"multipart"}"#.to_string());
+        // Two answers only: a part sent anyway would fail to connect.
+        let (server, base_url) = serve(vec![ok(), no_id]);
+        let path = file_of(10);
+        let cli = cli_error(upload(&pointed_at(&base_url), &path, &[]).expect_err("no id"));
+
+        assert_eq!(cli.code, UNEXPECTED_RESPONSE);
+        assert!(cli.message.starts_with("Start: "), "{}", cli.message);
+        assert_eq!(cli.body, Some(json!({"upload_type": "multipart"})));
+        assert_eq!(cli.request_id.as_deref(), Some("req-2"));
+        assert!(cli.fix.expect("a fix").contains("Nothing was ingested"));
         server.join().expect("the server thread");
         let _ = std::fs::remove_file(path);
     }

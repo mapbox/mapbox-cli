@@ -1305,10 +1305,16 @@ so its error names the `upload-status` command to check before running
 again: with `append`, a second upload adds the data twice. Ingestion
 continues after the command returns, and `upload-status` reports on it. If
 the commit's answer already says the upload `failed` or needs a `retry`,
-the command exits with the error code `upload_failed`.
+the command exits with the error code `upload_failed`. If the file changes
+size during the upload, the commit isn't sent.
 
-Each part and the commit have the 15-minute budget of a file transfer;
-the other requests have 60 seconds. `--timeout` sets all of them.
+A failed or interrupted upload, including one stopped with Ctrl-C, stays on
+the server uncommitted. It ingests nothing, and the API has no way to
+cancel it.
+
+Each part has 15 minutes, or longer for a part over about 110 MB: its size
+at 1 Mbit/s. The commit has 15 minutes and the other requests 60 seconds.
+`--timeout` sets all of them.
 
 A login's token is refreshed during a long upload when it is about to
 expire. A token from `--token` or `MAPBOX_ACCESS_TOKEN` is used as given.
@@ -1324,7 +1330,7 @@ GPX or FlatGeobuf.
 | --- | --- |
 | `--operation <operation>` | `append`, the default, adds the data to the branch. `overwrite` replaces the branch's contents. |
 | `--branch <branch>` | The branch to write to. Defaults to `main`. |
-| `--part-size <MB>` | The size of each part, from 5 to 5120 MB. Defaults to 50. |
+| `--part-size <MiB>` | The size of each part, from 5 to 5120 MiB. Defaults to 50. |
 
 `--dry-run` prints every request the upload would send, one per part,
 without sending any.
@@ -1344,7 +1350,7 @@ line saying the datasource was created if it was:
 
 ```text
 Created datasource earthquakes.
-Sending part 1 of 1 (0.3 MB)
+Sending part 1 of 1 (0.3 MiB)
 ```
 
 The commit's answer goes to stdout. The API's documented response, which
@@ -6076,6 +6082,7 @@ faults and are not:
 | `invalid_data` | `--data` was not valid JSON, or a `@<path>`/`@-` body was empty. |
 | `invalid_file` | A file could not be read: one named by `--file`, one named by `--data @<path>`, or the file given to `datasources upload`, which is also refused when it is empty. Also a `@<path>` that is not valid UTF-8, which a JSON body has to be. |
 | `upload_failed` | `datasources upload` committed, and the answer says the upload `failed` or needs a `retry`. The message carries the API's reason. |
+| `unexpected_response` | `datasources upload` got a 2xx answer it can't use: a body that isn't JSON, or a start with no `upload_id`. After a commit, the upload was committed anyway, so check it with `upload-status` rather than running the command again. |
 | `binary_response` | The response was bytes and stdout is a terminal. Redirect it to a file. |
 | `missing_subcommand` | A command group was named with no operation. |
 | `cancelled` | A delete was declined at the confirmation prompt, and nothing was sent; or `workflow run` was interrupted (Ctrl-C, or on Unix SIGTERM or SIGHUP), and the steps after the current one did not run. |

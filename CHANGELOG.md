@@ -31,7 +31,7 @@ that may never merge. They are not releases and are not listed here.
   again to get it. Existing logins and commands keep working as before.
 - An API parameter the spec places in a header is sent as a request
   header, shown by `--dry-run` and `--debug`, and listed in `--schema` with
-  `location: "header"`.
+  `location: "header"` and the header's name in a new `header` field.
 - The Linux binaries use mimalloc instead of musl's allocator, so reading
   and printing a large response takes about half as long (a 40 MB style
   went from about 630 ms to about 300 ms). Output and exit codes are

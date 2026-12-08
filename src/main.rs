@@ -120,7 +120,8 @@ fn hyphen_leading_value_parser() -> impl clap::builder::TypedValueParser<Value =
 
 /// Refuses a value no header can carry, such as one with a line break, so it
 /// fails as a usage error rather than as a network error after `--dry-run`
-/// showed it being sent.
+/// showed it being sent. An empty value is refused too: it is usually an
+/// unset variable (`--quote "$Q"`), which the API would only reject later.
 #[derive(Clone)]
 struct HeaderValueParser;
 
@@ -134,15 +135,17 @@ impl TypedValueParser for HeaderValueParser {
         value: &std::ffi::OsStr,
     ) -> Result<String, clap::Error> {
         let raw = StringValueParser::new().parse_ref(cmd, arg, value)?;
-        if reqwest::header::HeaderValue::from_str(&raw).is_ok() {
+        let problem = if raw.is_empty() {
+            "a header value cannot be empty"
+        } else if reqwest::header::HeaderValue::from_str(&raw).is_err() {
+            "a header value can only contain printable ASCII characters"
+        } else {
             return Ok(raw);
-        }
+        };
         // Escaped, not echoed: a raw `\r` sends the cursor back to the start
         // of the line, and the rest of the message overwrites the error.
         let flag = arg.map(ToString::to_string).unwrap_or_default();
-        let message = format!(
-            "invalid value {raw:?} for '{flag}': a header value cannot contain control characters such as a line break\n"
-        );
+        let message = format!("invalid value {raw:?} for '{flag}': {problem}\n");
         Err(clap::Error::raw(ErrorKind::InvalidValue, message).with_cmd(cmd))
     }
 }

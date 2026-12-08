@@ -174,6 +174,9 @@ pub(crate) struct Argument {
     /// `body`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) location: Option<&'static str>,
+    /// The header's name, for an argument sent in a header.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) header: Option<String>,
     /// `global` for an argument this command needs but does not declare —
     /// it is one of `global_options`, listed here because the request cannot
     /// be built without it.
@@ -195,8 +198,7 @@ pub(crate) struct Argument {
     pub(crate) required_one_of: Vec<String>,
     /// The URL placeholder this argument's value is substituted into, where
     /// the two are not named the same thing — `--username` fills `{owner}`
-    /// and `{account}` as well as `{username}`. For a header, the header's
-    /// name.
+    /// and `{account}` as well as `{username}`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fills: Option<String>,
     /// Whether passing an empty string leaves this positional out of the
@@ -236,6 +238,7 @@ impl Argument {
             description: None,
             repeatable: false,
             location: None,
+            header: None,
             source: None,
             content_type: None,
             multipart_field: None,
@@ -561,7 +564,7 @@ fn api_command(app: &Command, svc: &ServiceSpec, op: &Operation) -> CommandEntry
                 .iter()
                 .map(|param| (param, "header", Some(param.name.clone()))),
         );
-    arguments.extend(flags.map(|(param, location, fills)| {
+    arguments.extend(flags.map(|(param, location, header)| {
         let kind = if param.is_boolean {
             ArgKind::Flag
         } else {
@@ -571,8 +574,8 @@ fn api_command(app: &Command, svc: &ServiceSpec, op: &Operation) -> CommandEntry
             flag: Some(format!("--{}", param.arg_name)),
             required: param.required,
             location: Some(location),
+            header,
             accepts_false: param.is_boolean,
-            fills,
             ..parameter(param, kind)
         }
     }));

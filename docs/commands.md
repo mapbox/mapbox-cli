@@ -3319,6 +3319,8 @@ the login client registers.
 
 `<id>` is the tileset id within the account: `trees` for `user.trees`. The
 account comes from `--username` or the login, the same as for `styles`.
+`get-tilejson`, `get-tile`, `get-mvt` and `query` take the full
+`user.trees` instead.
 
 Publishing takes two steps. `quote-publish` prices the publish and returns
 a quote id, and `publish --quote <id>` publishes only if that quote still

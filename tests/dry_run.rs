@@ -56,6 +56,20 @@ fn run(config: &Path, args: &[&str]) -> Output {
     command(config).args(args).output().expect("run mapbox")
 }
 
+/// A request that goes nowhere: the proxy is a dead port, so `--debug`
+/// shows what was about to be sent without anything reaching Mapbox.
+fn sent_nowhere(config: &Path, args: &[&str]) -> Command {
+    let mut cmd = command(config);
+    cmd.env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .env_remove("https_proxy")
+        .env_remove("ALL_PROXY")
+        .env_remove("all_proxy")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .args(args);
+    cmd
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).to_string()
 }
@@ -710,20 +724,6 @@ mod report_token {
         format!("http://{addr}/config/token.json")
     }
 
-    /// A request that goes nowhere: the proxy is a dead port, so `--debug`
-    /// shows what was about to be sent without anything reaching Mapbox.
-    fn sent_nowhere(config: &Path, args: &[&str]) -> Command {
-        let mut cmd = command(config);
-        cmd.env("HTTPS_PROXY", "http://127.0.0.1:9")
-            .env_remove("https_proxy")
-            .env_remove("ALL_PROXY")
-            .env_remove("all_proxy")
-            .env_remove("NO_PROXY")
-            .env_remove("no_proxy")
-            .args(args);
-        cmd
-    }
-
     #[test]
     fn with_no_token_at_all_it_says_the_clis_is_unavailable() {
         let config = config_dir("report-no-tokens");
@@ -1018,4 +1018,55 @@ fn tilesets_publish_refuses_a_quote_no_header_can_carry() {
     // Echoed raw, the `\r` would return the cursor and hide the error.
     let err = stderr(&out);
     assert!(!err.contains('\r') && err.contains(r#""abc\r""#), "{err:?}");
+}
+
+/// An empty quote is usually an unset variable, and a non-ASCII one cannot
+/// go in a header. Both are usage errors that say which.
+#[test]
+fn tilesets_publish_refuses_an_empty_or_non_ascii_quote() {
+    let config = config_dir("tilesets-publish-empty-quote");
+    for (typed, reason) in [("", "cannot be empty"), ("é", "printable ASCII")] {
+        let out = run(
+            &config,
+            &[
+                "--username",
+                "zz-clitest",
+                "--token",
+                "sk.a-test-token",
+                "tilesets",
+                "publish",
+                "zz-clitest-tileset",
+                "--quote",
+                typed,
+                "--dry-run",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(2), "{typed:?}: {}", stderr(&out));
+        assert!(stdout(&out).is_empty(), "{typed:?}: {}", stdout(&out));
+        assert!(stderr(&out).contains(reason), "{typed:?}: {}", stderr(&out));
+    }
+}
+
+#[test]
+fn debug_prints_the_if_match_header_it_sends() {
+    let config = config_dir("tilesets-publish-debug-quote");
+    let out = sent_nowhere(
+        &config,
+        &[
+            "--debug",
+            "--username",
+            "zz-clitest",
+            "--token",
+            "sk.a-test-token",
+            "tilesets",
+            "publish",
+            "zz-clitest-tileset",
+            "--quote",
+            "a3f5c0de",
+        ],
+    )
+    .output()
+    .expect("run mapbox");
+    let err = stderr(&out);
+    assert!(err.contains("[debug] If-Match: \"a3f5c0de\""), "{err}");
 }

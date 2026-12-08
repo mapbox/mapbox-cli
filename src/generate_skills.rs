@@ -907,13 +907,10 @@ fn describe(arg: &Argument) -> String {
             });
         }
     }
-    // For a header, `fills` is the header's name rather than a URL
-    // placeholder.
-    let header = arg.location == Some("header");
-    match (arg.location, &arg.fills) {
-        (Some("header"), Some(name)) => parts.push(format!("Sent as the `{name}` header.")),
-        (Some(location), _) => parts.push(format!("Sent in the request {location}.")),
-        (None, _) => {}
+    match (&arg.header, arg.location) {
+        (Some(name), _) => parts.push(format!("Sent as the `{name}` header.")),
+        (None, Some(location)) => parts.push(format!("Sent in the request {location}.")),
+        (None, None) => {}
     }
     if let Some(content_type) = &arg.content_type {
         parts.push(format!("Sent as `{content_type}`."));
@@ -951,7 +948,7 @@ fn describe(arg: &Argument) -> String {
             .collect();
         parts.push(format!("Cannot be given with {}.", others.join(" or ")));
     }
-    if let (Some(fills), false) = (&arg.fills, header) {
+    if let Some(fills) = &arg.fills {
         parts.push(format!("Fills `{fills}` in the URL."));
     }
 
@@ -1058,6 +1055,7 @@ fn clone_argument(arg: &Argument) -> Argument {
         description: arg.description.clone(),
         repeatable: arg.repeatable,
         location: arg.location,
+        header: arg.header.clone(),
         source: arg.source,
         content_type: arg.content_type.clone(),
         multipart_field: arg.multipart_field.clone(),

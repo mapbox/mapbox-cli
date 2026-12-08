@@ -234,7 +234,9 @@ fn a_header_parameter_is_described_with_its_header() {
 
     assert_eq!(quote["flag"], "--quote");
     assert_eq!(quote["location"], "header");
-    assert_eq!(quote["fills"], "If-Match");
+    assert_eq!(quote["header"], "If-Match");
+    // `fills` names a URL placeholder, and a header fills none.
+    assert!(quote.get("fills").is_none(), "{quote}");
 }
 
 #[test]

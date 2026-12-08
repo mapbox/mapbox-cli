@@ -182,10 +182,7 @@ pub fn for_http(
         // token does exactly that — so "which account am I?" is always a
         // live question here, and not only when the path names one.
         404 => remedy
-            .with_fix(
-                "Nothing exists at that path. The id may be misspelled, or it may \
-                 belong to an account other than the one this token is for.",
-            )
+            .with_fix(&not_found_fix(op, matches))
             .with_action(listing_command(op, matches, username))
             .with_action(Some("mapbox auth whoami".to_string())),
         409 => remedy.with_fix(
@@ -334,6 +331,40 @@ fn listing_command(op: &Operation, matches: &ArgMatches, username: Option<&str>)
     Some(command)
 }
 
+fn not_found_fix(op: &Operation, matches: &ArgMatches) -> String {
+    match id_with_account(op, matches) {
+        Some((account, id)) => format!(
+            "This command puts the account in front of the id itself, so pass \
+             `{id}` rather than `{account}.{id}`, and `--username {account}` if that \
+             is not your account."
+        ),
+        None => "Nothing exists at that path. The id may be misspelled, or it may \
+                 belong to an account other than the one this token is for."
+            .to_string(),
+    }
+}
+
+/// An id given with its account, `penny.trees`, for a path that writes the
+/// account in front itself (`/tilesets/v2/{account}.{id}`). The request then
+/// asks for `<login>.penny.trees`, and the API's 404 only calls the id
+/// invalid.
+fn id_with_account<'a>(op: &Operation, matches: &'a ArgMatches) -> Option<(&'a str, &'a str)> {
+    op.path_params.iter().find_map(|param| {
+        let after_account = ACCOUNT_PLACEHOLDERS.iter().any(|account| {
+            op.path_template
+                .contains(&format!("{{{account}}}.{{{}}}", param.name))
+        });
+        if !after_account {
+            return None;
+        }
+        matches
+            .try_get_one::<String>(&param.arg_name)
+            .ok()
+            .flatten()?
+            .split_once('.')
+    })
+}
+
 /// What this invocation gave for `path`'s placeholders, as shell words in
 /// the path's order, which is the order clap takes the positionals for them.
 /// The account is left out: `--username` fills it, the same way the request
@@ -461,6 +492,25 @@ paths:
         .expect("fixture parses")
     }
 
+    /// Tilesets API v2's shape: the account and the id share one segment.
+    fn tilesets() -> ServiceSpec {
+        parse_spec(
+            "tilesets",
+            r#"
+openapi: 3.0.0
+info: { title: T }
+paths:
+  /tilesets/v2/{account}.{id}:
+    get:
+      operationId: getTileset
+      summary: One
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+"#,
+        )
+        .expect("fixture parses")
+    }
+
     fn operation<'a>(svc: &'a ServiceSpec, name: &str) -> &'a Operation {
         svc.operations
             .iter()
@@ -512,6 +562,26 @@ paths:
         // guessing one would be worse than leaving the flag off.
         let anonymous = for_http(404, operation(&svc, "get-style"), &nothing(), None, "");
         assert_eq!(anonymous.next_actions[0], "mapbox styles list-styles");
+    }
+
+    /// `tilesets get penny.trees` asks for `<login>.penny.trees`, so the 404
+    /// says to drop the account from the id.
+    #[test]
+    fn a_404_for_an_id_given_with_its_account_says_to_drop_it() {
+        let svc = tilesets();
+        let op = operation(&svc, "get-tileset");
+
+        let given = supplied(&[("id", "penny.trees")]);
+        let fix = for_http(404, op, &given, Some("someone"), "").fix.unwrap();
+        assert!(
+            fix.contains("pass `trees` rather than `penny.trees`")
+                && fix.contains("`--username penny`"),
+            "{fix}"
+        );
+
+        let plain = supplied(&[("id", "trees")]);
+        let fix = for_http(404, op, &plain, Some("someone"), "").fix.unwrap();
+        assert!(!fix.contains("--username"), "{fix}");
     }
 
     /// A listing can need path parameters of its own: the sprite listing is

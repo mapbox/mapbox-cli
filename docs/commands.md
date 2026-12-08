@@ -952,7 +952,8 @@ same as what the current token holds — `retrieve-token` answers that.
 The data tilesets are built from, on the
 [Interlaken API](https://docs.mapbox.com/api/maps/interlaken/). Each upload
 to a datasource makes a numbered version, and named branches point at
-versions; every datasource starts with a `main` branch. Seven operations.
+versions. A new datasource has no versions and no branches; an upload
+writes to `main` unless it names another branch. Seven operations.
 Uploading has none: its three steps are withheld, see
 [above](#api-command-groups).
 
@@ -962,10 +963,9 @@ need `datasources:read`; `create`, `set-branch` and `delete-branch` need
 logged in before it did needs to run it again: the scope set is fixed when
 the login client registers.
 
-The read commands were run live on 2026-12-08 with a token from
-`mapbox auth login`, and the captures below are that run, with the account
-and ids replaced. The write commands were not: no login could hold
-`datasources:write` yet, so their outputs are the API's documented examples.
+The captures below were run live on 2026-12-08, with the account and ids
+replaced: the read commands with a token from `mapbox auth login`, the write
+commands with a secret token that has `datasources:write`.
 
 ### `mapbox datasources list`
 
@@ -1108,18 +1108,17 @@ id that is already taken fails with 409.
 #### Examples
 
 ```sh
-mapbox datasources create earthquakes --username user
-mapbox datasources create earthquakes --username user \
-  --data '{"display_name": "Earthquakes", "fields": [{"name": "magnitude", "type": "double"}]}'
+mapbox datasources create volcanoes --username user
+mapbox datasources create volcanoes --username user \
+  --data '{"display_name": "Volcanoes", "fields": [{"name": "elevation", "type": "double"}]}'
 ```
 
 #### Outputs
 
-Not captured live (see [above](#datasources)). The API's documented
-response, which `-o text` renders as a field list:
+The second example with `-o json`; `-o text` renders it as a field list:
 
 ```json
-{"id":"earthquakes","owner":"user","display_name":"Earthquakes"}
+{"display_name":"Volcanoes","id":"volcanoes","owner":"user"}
 ```
 
 ### `mapbox datasources get-version`
@@ -1170,12 +1169,30 @@ mapbox datasources set-branch earthquakes staging --username user \
 
 #### Outputs
 
-Not captured live (see [above](#datasources)). The API's documented
-response, which `-o text` renders as a field list:
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+branch   staging
+id       earthquakes
+owner    user
+version  5321189478896780330
+
+Tip: `-o json` for the response as the API sent it.
+```
+
+</td><td>
 
 ```json
-{"owner":"user","id":"earthquakes","branch":"staging","version":"5321189478896780330"}
+{"branch":"staging","id":"earthquakes","owner":"user","version":"5321189478896780330"}
 ```
+
+</td></tr>
+</table>
+
+Running it again with the same version changes nothing and answers the
+same.
 
 ### `mapbox datasources delete-branch`
 
@@ -1197,8 +1214,7 @@ mapbox datasources delete-branch earthquakes staging --username user
 
 #### Outputs
 
-Not captured live (see [above](#datasources)). The API answers 204 with no
-body, which the CLI reports as:
+The API answers 204 with no body, which the CLI reports as:
 
 <table>
 <tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>

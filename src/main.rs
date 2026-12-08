@@ -1415,6 +1415,7 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
     let api_command = matches
         .subcommand_name()
         .is_some_and(|name| specs.iter().any(|svc| svc.name == name))
+        // `datasources validate-geojson` is under an API group but is not an operation.
         && validate_geojson_matches(matches).is_none();
     if matches.get_one::<String>(output::FILTER_ARG).is_some() && !api_command {
         return Err(CliError::new(

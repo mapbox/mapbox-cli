@@ -1011,4 +1011,6 @@ fn tilesets_publish_refuses_a_quote_no_header_can_carry() {
     );
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(stdout(&out).is_empty());
+    // Echoed raw, the `\r` would return the cursor and hide the error.
+    assert!(!stderr(&out).contains('\r'), "{:?}", stderr(&out));
 }

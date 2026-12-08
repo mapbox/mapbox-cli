@@ -110,13 +110,30 @@ fn hyphen_leading_value_parser() -> impl clap::builder::TypedValueParser<Value =
 /// Refuses a value no header can carry, such as one with a line break, so it
 /// fails as a usage error rather than as a network error after `--dry-run`
 /// showed it being sent.
-fn header_value_parser() -> impl clap::builder::TypedValueParser<Value = String> {
-    StringValueParser::new().try_map(|raw: String| {
-        match reqwest::header::HeaderValue::from_str(&raw) {
-            Ok(_) => Ok(raw),
-            Err(_) => Err("a header value cannot contain control characters such as a line break"),
+#[derive(Clone)]
+struct HeaderValueParser;
+
+impl TypedValueParser for HeaderValueParser {
+    type Value = String;
+
+    fn parse_ref(
+        &self,
+        cmd: &Command,
+        arg: Option<&Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<String, clap::Error> {
+        let raw = StringValueParser::new().parse_ref(cmd, arg, value)?;
+        if reqwest::header::HeaderValue::from_str(&raw).is_ok() {
+            return Ok(raw);
         }
-    })
+        // Escaped, not echoed: a raw `\r` sends the cursor back to the start
+        // of the line, and the rest of the message overwrites the error.
+        let flag = arg.map(ToString::to_string).unwrap_or_default();
+        let message = format!(
+            "invalid value {raw:?} for '{flag}': a header value cannot contain control characters such as a line break\n"
+        );
+        Err(clap::Error::raw(ErrorKind::InvalidValue, message).with_cmd(cmd))
+    }
 }
 
 /// A bare `--foo`, or exactly one ASCII letter after a single `-` — the only
@@ -351,7 +368,7 @@ fn build_operation_command(op: &spec::Operation) -> Command {
             } else if HYPHEN_LEADING_VALUE_PARAMS.contains(&param.name.as_str()) {
                 arg = arg.value_parser(hyphen_leading_value_parser());
             } else if in_header {
-                arg = arg.value_parser(header_value_parser());
+                arg = arg.value_parser(HeaderValueParser);
             }
 
             arg

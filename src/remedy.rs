@@ -320,23 +320,9 @@ fn listing_command(op: &Operation, matches: &ArgMatches, username: Option<&str>)
     let listing = op.listing.as_ref()?;
     let mut command = format!("mapbox {}", listing.command);
 
-    for placeholder in placeholders_of(&listing.path_template) {
-        // Filled from `--username` below, the same way the request itself
-        // fills it, rather than as a positional.
-        if ACCOUNT_PLACEHOLDERS.contains(&placeholder) {
-            continue;
-        }
-        let param = op.path_params.iter().find(|p| p.name == placeholder)?;
-        // `try_get_one`, not `get_one`: the latter panics on an argument that
-        // was never registered, and a spec can put a placeholder in a path
-        // without declaring a parameter for it. Same reason `execute` reads
-        // `--data` and `--file` that way.
-        let value = matches
-            .try_get_one::<String>(&param.arg_name)
-            .ok()
-            .flatten()?;
+    for word in path_arguments(op, &listing.path_template, matches)? {
         command.push(' ');
-        command.push_str(&shell_quoted(value));
+        command.push_str(&word);
     }
 
     // The account may have been typed rather than stored, so spell out the
@@ -346,6 +332,34 @@ fn listing_command(op: &Operation, matches: &ArgMatches, username: Option<&str>)
         command.push_str(&format!(" --username {}", shell_quoted(username)));
     }
     Some(command)
+}
+
+/// What this invocation gave for `path`'s placeholders, as shell words in
+/// the path's order, which is the order clap takes the positionals for them.
+/// The account is left out: `--username` fills it, the same way the request
+/// itself does.
+///
+/// `None` when any of them cannot be recovered.
+pub(crate) fn path_arguments(
+    op: &Operation,
+    path: &str,
+    matches: &ArgMatches,
+) -> Option<Vec<String>> {
+    placeholders_of(path)
+        .filter(|placeholder| !ACCOUNT_PLACEHOLDERS.contains(placeholder))
+        .map(|placeholder| {
+            let param = op.path_params.iter().find(|p| p.name == placeholder)?;
+            // `try_get_one`, not `get_one`: the latter panics on an argument
+            // that was never registered, and a spec can put a placeholder in
+            // a path without declaring a parameter for it. Same reason
+            // `execute` reads `--data` and `--file` that way.
+            let value = matches
+                .try_get_one::<String>(&param.arg_name)
+                .ok()
+                .flatten()?;
+            Some(shell_quoted(value))
+        })
+        .collect()
 }
 
 /// The `{placeholder}` names in a path, in the order the path puts them —

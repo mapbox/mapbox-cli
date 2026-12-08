@@ -22,7 +22,8 @@ use super::style;
 /// `tilesets`. An arm still named `tilequery` after the 0.2.0 rename moved the command
 /// silently dropped its list for every release since; see
 /// `every_listed_service_is_a_real_command_group`. `tilesets`'s other
-/// commands answer with tile bytes, which never reach here.
+/// commands answer with tile bytes, which never reach here, or with
+/// Tilesets API v2 objects, which are not a `FeatureCollection`.
 pub(super) fn list_rendering(value: &Value, service: Option<&str>) -> Option<Rendered> {
     match service {
         Some("search") => match search_feature_rows(value) {

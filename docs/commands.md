@@ -3324,12 +3324,11 @@ Publishing takes two steps. `quote-publish` prices the publish and returns
 a quote id, and `publish --quote <id>` publishes only if that quote still
 describes the publish.
 
-The read commands, `validate-recipe` and `quote-publish` were run live on
-2026-12-08 with a token from `mapbox auth login`, and the captures below are
-that run, with the account replaced. `create`, `update`, `delete`,
-`update-recipe` and `publish` were not run live: their requests are
-`--dry-run` output and their responses are the API's documented examples.
-Neither was `get-job`: neither tileset on the account had a job.
+Every command below was run live on 2026-12-08 with a token from
+`mapbox auth login`, and the captures are that run, with the account
+replaced. The write commands ran on a throwaway tileset, `trees`, which was
+deleted afterwards. Responses the run did not produce, such as a publish
+with nothing new to tile, are the API's documented examples and say so.
 
 The two tile commands return bytes, so `--output` does not apply on
 them — redirect to a file. `query` returns GeoJSON.
@@ -3458,25 +3457,19 @@ Create a tileset, empty or with a recipe. Requires `tilesets:write` and
 ```sh
 mapbox tilesets create trees --username user --data '{
   "name": "Trees",
-  "recipe": {"version": 1, "layers": {"trees": {
-    "source": "mapbox://datasource/user/trees/main", "minzoom": 1, "maxzoom": 3}}}
+  "recipe": {"version": 1, "layers": {"jy4b2gwfq6i54jqpnw65": {
+    "source": "mapbox://datasource/user/jy4b2gwfq6i54jqpnw65/7n1k0nijxvqa",
+    "minzoom": 0, "maxzoom": 12, "features": {"simplification": 1}}}}
 }'
 ```
 
 #### Outputs
 
-Not captured live. The request, from `--dry-run`:
-
-```
-Dry run — nothing was sent.
-POST https://api.mapbox.com/tilesets/v2/user.trees?access_token=<redacted>
-Body: 154 bytes of application/json from --data
-```
-
-The API's documented `201`, the created tileset:
+Live, with `-o json`. At a terminal the same object is pretty-printed, as
+for [`update`](#mapbox-tilesets-update).
 
 ```json
-{"tilesetId":"penny.trees","owner":"penny","name":"Trees","description":"Street trees, refreshed nightly","attribution":[{"text":"City open data","link":"https://example.com/open-data"}],"type":"vector","visibility":"private","created":"2026-07-15T00:00:00.000Z","modified":"2026-07-15T00:00:00.000Z","tags":{"preview":{"version":"aaaabbbbccccdddd","modified":"2026-07-15T00:00:00.000Z"}}}
+{"attribution":[],"created":"2026-12-08T11:18:37.643Z","description":"","modified":"2026-12-08T11:18:37.650Z","name":"Trees","owner":"user","tags":{"preview":{"modified":"2026-12-08T11:18:37.650Z","version":"a633e4f8c02c9ff5"}},"tilesetId":"user.trees","type":"vector","visibility":"private"}
 ```
 
 ### `mapbox tilesets update`
@@ -3494,24 +3487,45 @@ Only the fields in the body change. The recipe changes through
 
 ```sh
 mapbox tilesets update trees --username user \
-  --data '{"name": "Trees 2026", "visibility": "public"}'
+  --data '{"name": "Trees 2026", "description": "Street trees"}'
 ```
 
 #### Outputs
 
-Not captured live. The request, from `--dry-run`:
+Live:
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
 
 ```
-Dry run — nothing was sent.
-PATCH https://api.mapbox.com/tilesets/v2/user.trees?access_token=<redacted>
-Body: 46 bytes of application/json from --data
+{
+  "attribution": [],
+  "created": "2026-12-08T11:18:37.643Z",
+  "description": "Street trees",
+  "modified": "2026-12-08T11:18:50.223Z",
+  "name": "Trees 2026",
+  "owner": "user",
+  "tags": {
+    "preview": {
+      "modified": "2026-12-08T11:18:37.650Z",
+      "version": "a633e4f8c02c9ff5"
+    }
+  },
+  "tilesetId": "user.trees",
+  "type": "vector",
+  "visibility": "private"
+}
 ```
 
-The API's documented `200`, the updated tileset:
+</td><td>
 
 ```json
-{"tilesetId":"penny.trees","owner":"penny","name":"Trees 2026","description":"Street trees, refreshed nightly","attribution":[{"text":"City open data","link":"https://example.com/open-data"}],"type":"vector","visibility":"public","created":"2026-07-15T00:00:00.000Z","modified":"2026-08-03T00:00:00.000Z","tags":{"preview":{"version":"aaaabbbbccccdddd","modified":"2026-08-02T00:00:00.000Z"},"latest":{"version":"def4567890123abc","modified":"2026-07-15T00:00:00.000Z"}}}
+{"attribution":[],"created":"2026-12-08T11:18:37.643Z","description":"Street trees","modified":"2026-12-08T11:18:50.488Z","name":"Trees 2026","owner":"user","tags":{"preview":{"modified":"2026-12-08T11:18:37.650Z","version":"a633e4f8c02c9ff5"}},"tilesetId":"user.trees","type":"vector","visibility":"private"}
 ```
+
+</td></tr>
+</table>
 
 ### `mapbox tilesets delete`
 
@@ -3532,8 +3546,8 @@ mapbox tilesets delete trees --username user
 
 #### Outputs
 
-Not captured live. The API documents a `204` with no body, which the CLI
-confirms the way it does every other delete:
+The API answers `204` with no body, which the CLI confirms the way it does
+every other delete. The text line is from the live run:
 
 <table>
 <tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
@@ -3612,25 +3626,48 @@ is published until [`publish`](#mapbox-tilesets-publish).
 
 #### Examples
 
+Here `recipe.json` is the recipe `create` sent, with `maxzoom` lowered to
+10:
+
 ```sh
 mapbox tilesets update-recipe trees --username user --data @recipe.json
 ```
 
 #### Outputs
 
-Not captured live. The request, from `--dry-run`:
+Live:
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
 
 ```
-Dry run — nothing was sent.
-PUT https://api.mapbox.com/tilesets/v2/user.trees/recipe?access_token=<redacted>
-Body: 106 bytes of application/json from --data
+{
+  "recipe": {
+    "layers": {
+      "jy4b2gwfq6i54jqpnw65": {
+        "features": {
+          "simplification": 1
+        },
+        "maxzoom": 10,
+        "minzoom": 0,
+        "source": "mapbox://datasource/user/jy4b2gwfq6i54jqpnw65/7n1k0nijxvqa"
+      }
+    },
+    "version": 1
+  },
+  "version": "0a497bea5fd5ba16"
+}
 ```
 
-The API's documented `200`, the stored recipe and its new preview version:
+</td><td>
 
 ```json
-{"recipe":{"version":1,"layers":{"trees":{"source":"mapbox://datasource/penny/2e3209e947/main","minzoom":1,"maxzoom":3}}},"version":"aaaabbbbccccdddd"}
+{"recipe":{"layers":{"jy4b2gwfq6i54jqpnw65":{"features":{"simplification":1},"maxzoom":10,"minzoom":0,"source":"mapbox://datasource/user/jy4b2gwfq6i54jqpnw65/7n1k0nijxvqa"}},"version":1},"version":"0a497bea5fd5ba16"}
 ```
+
+</td></tr>
+</table>
 
 ### `mapbox tilesets validate-recipe`
 
@@ -3756,27 +3793,32 @@ its sources changed since, or another job was published, the API answers
 
 ```sh
 mapbox tilesets publish trees --username user \
-  --quote 105b3c222b1617ac2f41a56cc0032b076800227b2040c124c2eceecb441da23d
+  --quote abb34492f2f757c647c0b7a1d7fe309efebd6fdde0a34154425007adc4b9c2de
 ```
 
 #### Outputs
 
-Not captured live. The request, from `--dry-run`:
-
-```
-Dry run — nothing was sent.
-POST https://api.mapbox.com/tilesets/v2/user.trees/publish?access_token=<redacted>
-If-Match: "105b3c222b1617ac2f41a56cc0032b076800227b2040c124c2eceecb441da23d"
-```
-
-The API's documented `202`, a job started:
+Live, with `-o json`, a job started:
 
 ```json
-{"message":"Processing penny.trees","jobId":"cl4fj2hkw0001s7q9d2yh7xnl"}
+{"jobId":"dpyt3ho4hxgj4r6wu6o30f5vw","message":"Processing user.trees"}
 ```
 
-And its `200` when the working recipe is already published, with no job
-submitted:
+`--debug` shows the header as sent:
+
+```
+[debug] POST https://api.mapbox.com/tilesets/v2/user.trees/publish?access_token=<redacted>
+[debug] If-Match: "abb34492f2f757c647c0b7a1d7fe309efebd6fdde0a34154425007adc4b9c2de"
+```
+
+A quote id the API does not know, live:
+
+```json
+{"code":"http_412","docs":["https://docs.mapbox.com/api/maps/"],"message":"No quote was found for this quote id. Request a new quote and publish again.","request_id":"<request-id>","status":412}
+```
+
+The API's documented `200` when the working recipe is already published,
+with no job submitted:
 
 ```json
 {"message":"penny.trees is already published at version def4567890123abc. Nothing to process.","jobId":null,"version":"def4567890123abc"}
@@ -3800,13 +3842,25 @@ A tileset's publish jobs, one page at a time (see
 #### Examples
 
 ```sh
-mapbox tilesets list-jobs trees --username user --stage failed
+mapbox tilesets list-jobs trees --username user
 ```
 
 #### Outputs
 
+Live, after the publish above. `-o json` prints each job whole, as
+[`get-job`](#mapbox-tilesets-get-job) does.
+
+```
+ID                         COMPLETED  CREATED   CREATED_NICE  CU    FILESIZE  PUBLISHED  PUBLISHED_BY_CLIENT  STAGE    TILESETID  VERSION
+dpyt3ho4hxgj4r6wu6o30f5vw  17967287…  1796728…  Tue Dec 08 …  0.66  1612404   17967287…  studio               success  user.tre…  0a497be…
+
+Tips:
+  Values are shortened to fit; `-o json` prints each row whole.
+  To see one row: mapbox tilesets get-job trees <job-id>
+```
+
 A tileset that was never published has no jobs, and the API answers 404.
-Live, for the tileset above:
+Live:
 
 <table>
 <tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
@@ -3828,12 +3882,6 @@ Docs: https://docs.mapbox.com/api/maps/
 </td></tr>
 </table>
 
-The API's documented `200` for a tileset with one job:
-
-```json
-[{"id":"cl4fj2hkw0001s7q9d2yh7xnl","stage":"success","tilesetId":"penny.trees","errors":[],"warnings":[],"created":1785628800000,"created_nice":"Sun Aug 02 2026 00:00:00 GMT+0000 (Coordinated Universal Time)","completed":1785629400000,"published":1785628800000,"published_by_client":"api","filesize":1048576,"cu":1.25}]
-```
-
 ### `mapbox tilesets get-job`
 
 One publish job: its stage, errors and warnings, and the recipe it ran.
@@ -3846,15 +3894,16 @@ as `publish` or `list-jobs` reports it.
 #### Examples
 
 ```sh
-mapbox tilesets get-job trees cl4fj2hkw0001s7q9d2yh7xnl --username user
+mapbox tilesets get-job trees dpyt3ho4hxgj4r6wu6o30f5vw --username user
 ```
 
 #### Outputs
 
-Not captured live. The API's documented `200`:
+Live, with `-o json`, `layer_stats` cut: it holds per-zoom tile statistics,
+most of the 430 lines a terminal prints.
 
-```json
-{"id":"cl4fj2hkw0001s7q9d2yh7xnl","stage":"success","tilesetId":"penny.trees","version":"aaaabbbbccccdddd","errors":[],"warnings":[],"created":1785628800000,"created_nice":"Sun Aug 02 2026 00:00:00 GMT+0000 (Coordinated Universal Time)","completed":1785629400000,"published":1785628800000,"published_by_client":"api","filesize":1048576,"cu":1.25,"recipe":{"version":1,"layers":{"trees":{"source":"mapbox://datasource/penny/2e3209e947/0d2f6a1c9b3e","minzoom":1,"maxzoom":3}}}}
+```
+{"completed":1796728783076,"created":1796728752000,"created_nice":"Tue Dec 08 2026 11:19:12 GMT+0000 (Coordinated Universal Time)","cu":0.66,"errors":[],"filesize":1612404,"id":"dpyt3ho4hxgj4r6wu6o30f5vw","layer_stats":{…},"published":1796728752000,"published_by_client":"studio","recipe":{"layers":{"jy4b2gwfq6i54jqpnw65":{"features":{"simplification":1},"maxzoom":10,"minzoom":0,"source":"mapbox://datasource/user/jy4b2gwfq6i54jqpnw65/5321189478896780330"}},"version":1},"stage":"success","tilesetId":"user.trees","tileset_precisions":{"10m":61254674.56652712},"version":"0a497bea5fd5ba16","warnings":[]}
 ```
 
 ### `mapbox tilesets get-tilejson`

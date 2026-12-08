@@ -438,7 +438,7 @@ fn dispatch(
                     None => output::emit_value(
                         mode,
                         &json,
-                        detail_hint(op).as_deref(),
+                        detail_hint(op, matches).as_deref(),
                         Some(&op.service),
                         next_page.as_ref().map(NextPage::tip).as_deref(),
                     )?,
@@ -1588,9 +1588,15 @@ fn with_schema_action(err: anyhow::Error, op: &Operation) -> anyhow::Error {
 /// name a command that exists. `accounts list-tokens` gets nothing, since
 /// the Tokens API has no way to fetch one token by id — inventing a
 /// plausible-looking suggestion here would be worse than staying quiet.
-fn detail_hint(op: &Operation) -> Option<String> {
+///
+/// The detail path extends this one, so this listing's own arguments lead:
+/// `tilesets list-jobs trees` points at `tilesets get-job trees <job-id>`.
+fn detail_hint(op: &Operation, matches: &ArgMatches) -> Option<String> {
     let detail = op.detail.as_ref()?;
-    Some(format!("mapbox {} <{}>", detail.command, detail.parameter))
+    let mut words = vec![format!("mapbox {}", detail.command)];
+    words.extend(remedy::path_arguments(op, &op.path_template, matches)?);
+    words.push(format!("<{}>", detail.parameter));
+    Some(words.join(" "))
 }
 
 /// Content types whose bytes must reach stdout untouched.
@@ -3017,6 +3023,48 @@ mod tests {
         let mut op = places_operation();
         op.service = "search".to_string();
         assert!(no_place_resolved(&op, &serde_json::json!({"results": []})).is_ok());
+    }
+
+    /// A listing nested under another id hands that id on: `list-jobs trees`
+    /// points at `get-job trees <job-id>`. Without it the job id would be
+    /// taken for the tileset's.
+    #[test]
+    fn a_nested_listing_s_hint_keeps_its_own_arguments() {
+        let spec = r#"
+openapi: 3.0.0
+info: {title: Test, version: "1"}
+servers: [{url: "https://example.com"}]
+paths:
+  /things/{id}/jobs:
+    get:
+      operationId: listJobs
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses: {"200": {description: ok}}
+  /things/{id}/jobs/{job_id}:
+    get:
+      operationId: getJob
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: job_id, in: path, required: true, schema: {type: string}}
+      responses: {"200": {description: ok}}
+"#;
+        let svc = crate::spec::parse_spec("test", spec).expect("the spec parses");
+        let list = svc
+            .operations
+            .iter()
+            .find(|op| op.command_name() == "list-jobs")
+            .expect("list-jobs");
+        let root = crate::build_app(std::slice::from_ref(&svc))
+            .try_get_matches_from(["mapbox", "test", "list-jobs", "a b"])
+            .expect("the arguments parse");
+        let (_, service) = root.subcommand().expect("the service");
+        let (_, matches) = service.subcommand().expect("the operation");
+
+        assert_eq!(
+            super::detail_hint(list, matches).as_deref(),
+            Some("mapbox test get-job 'a b' <job-id>")
+        );
     }
 
     #[test]

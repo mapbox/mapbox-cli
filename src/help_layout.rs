@@ -73,7 +73,7 @@ const DESCRIPTIONS: &[(&str, &str)] = &[
     ("fonts", "List, upload and delete fonts"),
     (
         "tilesets",
-        "Fetch vector and raster tiles, and query features at a point",
+        "Publish tilesets, fetch tiles and query features at a point",
     ),
     ("static", "Render static map images and tiles"),
     (

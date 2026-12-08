@@ -113,6 +113,19 @@ pub struct RunFlags {
     pub referer: Option<&'static str>,
 }
 
+/// `If-Match` and `If-None-Match` carry an entity tag, which HTTP writes in
+/// double quotes. A bare value gets them, so `tilesets publish --quote` takes
+/// the id as `tilesets quote-publish` prints it.
+fn header_value(name: &str, value: &str) -> String {
+    let entity_tag =
+        name.eq_ignore_ascii_case("if-match") || name.eq_ignore_ascii_case("if-none-match");
+    if entity_tag && !value.starts_with('"') {
+        format!("\"{value}\"")
+    } else {
+        value.to_string()
+    }
+}
+
 /// Runs one generated command — the request it would make, either sent or
 /// described under `--dry-run`.
 ///
@@ -213,7 +226,7 @@ fn dispatch(
         .filter_map(|param| {
             matches
                 .get_one::<String>(&param.arg_name)
-                .map(|value| (param.name.clone(), value.clone()))
+                .map(|value| (param.name.clone(), header_value(&param.name, value)))
         })
         .collect();
 

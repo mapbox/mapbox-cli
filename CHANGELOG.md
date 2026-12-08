@@ -22,6 +22,16 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- `mapbox tilesets` gains 13 commands for Tilesets API v2: `list`, `get`,
+  `create`, `update`, `delete`, `get-recipe`, `update-recipe`,
+  `validate-recipe`, `quote-publish`, `publish`, `list-jobs`, `get-job` and
+  `get-tilejson`. A publish takes the id `quote-publish` returns as
+  `--quote`, sent as the `If-Match` header. `mapbox auth login` now also
+  asks for the `datasources:read` scope most of these calls need; log in
+  again to get it. Existing logins and commands keep working as before.
+- An API parameter the spec places in a header is sent as a request
+  header, shown by `--dry-run` and `--debug`, and listed in `--schema` with
+  `location: "header"`.
 - `tilesets query --help` now says which values the API rejects. No flag
   is added or removed.
 - The telemetry event of a command that uses no token, such as `--version`,

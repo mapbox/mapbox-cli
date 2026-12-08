@@ -239,6 +239,9 @@ const ARG_NAME_OVERRIDES: &[(&str, &str, &str)] = &[
     ("isochrone", "profile", "routing-profile"),
     ("map-match", "profile", "routing-profile"),
     ("matrix", "profile", "routing-profile"),
+    // Not a collision: the value is the id `tilesets quote-publish` returns,
+    // and `If-Match` is only how HTTP carries it.
+    ("tilesets-v2", "If-Match", "quote"),
 ];
 
 /// The `arg_name` a parameter should present as, when its spec name collides
@@ -815,6 +818,13 @@ pub const MAPBOX_SPEC_ENTRIES: &[SpecEntry] = &[
         name: "geocoder",
         yaml: include_str!("../openapi/api-geocoder/geocoding-v6.production.yaml"),
     },
+    // Before `maps`, whose one operation is the first of the tile commands
+    // also filed under `tilesets`: a group's commands list in the order their
+    // files come here, so the tileset commands come first as one block.
+    SpecEntry {
+        name: "tilesets-v2",
+        yaml: include_str!("../openapi/api-tilesets/tilesets.production.v2.yaml"),
+    },
     SpecEntry {
         name: "maps",
         yaml: include_str!("../openapi/api-rastertiles/rastertiles.production.v1.yaml"),
@@ -956,8 +966,9 @@ fn assert_no_duplicate_name(entries: &[SpecEntry], table: &str) {
 ///
 /// [`CLI_COMMAND_EXTENSION`] builds these services out of operations that
 /// actually live in other files — `sprites` from five operations in
-/// `styles.yaml`, `tilesets` from one operation each in `rastertiles.yaml`,
-/// `rasterarrays.yaml`, `tilequery.yaml` and `vectortiles.yaml` (#116),
+/// `styles.yaml`, `tilesets` from Tilesets API v2's file plus one operation
+/// each in `rastertiles.yaml`, `rasterarrays.yaml`, `tilequery.yaml` and
+/// `vectortiles.yaml` (#116),
 /// `static` from one operation each in `static-images.yaml` and
 /// `static-tiles.yaml`. None of those files' `info.title` describes the
 /// merged service, so this table is hand-written to fill that gap. A
@@ -970,8 +981,9 @@ const MERGED_SERVICES: &[(&str, &str, &str)] = &[
     ),
     (
         "tilesets",
-        "Tiles API",
-        "Raster and vector tiles, by tileset id.",
+        "Tilesets API v2 and Tiles API",
+        "Create, edit and publish tilesets on Tilesets API v2, and fetch their raster and \
+         vector tiles by tileset id.",
     ),
     (
         "static",

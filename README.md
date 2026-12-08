@@ -263,8 +263,8 @@ all, the same shape `mapbox usage` already has, see
 
 A command group is not the same thing as a spec file: which one an operation
 belongs to is decided per operation. So `sprites` and `tilesets` are each
-assembled from operations declared by the Styles, Raster Tiles and Vector
-Tiles specs. `mapbox tilesets` is also unrelated to `mapbox tilesets-cli`,
+assembled from operations declared by the Styles, Tilesets API v2, Raster
+Tiles and Vector Tiles specs. `mapbox tilesets` is also unrelated to `mapbox tilesets-cli`,
 which proxies to the separate Python tool.
 
 An operation can nest one level deeper where a group reads better, as in
@@ -386,6 +386,9 @@ CLI](https://github.com/mapbox/tilesets-cli):
 ```sh
 pipx install mapbox-tilesets       # Python 3.10+
 ```
+
+For a tileset on Tilesets API v2, use `mapbox tilesets` instead; the
+Tilesets CLI manages tilesets made before it.
 
 It uses the same token as every other command. `--output` and `--yes` don't
 apply here; `tilesets` has its own flags, so use `--force`/`-f` for its

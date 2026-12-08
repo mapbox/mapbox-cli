@@ -110,10 +110,10 @@ const SERVICE_DOCS: &[(&str, &str)] = &[
     // group is this CLI's own split, so both point at the same page.
     ("sprites", "https://docs.mapbox.com/api/maps/styles/"),
     ("styles", "https://docs.mapbox.com/api/maps/styles/"),
-    // The index rather than one of the pages under it: this service now
-    // holds a raster-tile, an MRT-tile, a tilequery and a vector-tile
-    // command (#116), documented separately upstream, and picking any one
-    // of those pages would be wrong for the other three.
+    // The index rather than one of the pages under it: this service holds
+    // Tilesets API v2 and a raster-tile, an MRT-tile, a tilequery and a
+    // vector-tile command (#116), documented separately upstream, and
+    // picking any one of those pages would be wrong for the others.
     ("tilesets", "https://docs.mapbox.com/api/maps/"),
 ];
 

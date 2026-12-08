@@ -903,3 +903,88 @@ mod report_token {
         assert!(!err.contains("no access token was resolved"), "{err}");
     }
 }
+
+/// `--quote` is sent as the `If-Match` header, in the double quotes HTTP
+/// writes an entity tag in, whether or not they were typed. Never as a query
+/// parameter.
+#[test]
+fn tilesets_publish_sends_the_quote_as_if_match() {
+    let config = config_dir("tilesets-publish-quote");
+    for typed in ["a3f5c0de", "\"a3f5c0de\""] {
+        let out = run(
+            &config,
+            &[
+                "-o",
+                "json",
+                "--username",
+                "zz-clitest",
+                "--token",
+                "sk.a-test-token",
+                "tilesets",
+                "publish",
+                "zz-clitest-tileset",
+                "--quote",
+                typed,
+                "--dry-run",
+            ],
+        );
+
+        assert!(out.status.success(), "{}", stderr(&out));
+        let plan = json(&stdout(&out));
+        assert_eq!(plan["method"], "POST");
+        assert_eq!(
+            plan["url"],
+            "https://api.mapbox.com/tilesets/v2/zz-clitest.zz-clitest-tileset/publish"
+        );
+        assert_eq!(plan["headers"]["If-Match"], "\"a3f5c0de\"", "typed {typed}");
+        let query = plan["query"].as_object().expect("a query object");
+        assert_eq!(query.keys().collect::<Vec<_>>(), ["access_token"]);
+    }
+
+    let text = run(
+        &config,
+        &[
+            "-o",
+            "text",
+            "--username",
+            "zz-clitest",
+            "--token",
+            "sk.a-test-token",
+            "tilesets",
+            "publish",
+            "zz-clitest-tileset",
+            "--quote",
+            "a3f5c0de",
+            "--dry-run",
+        ],
+    );
+    assert!(text.status.success(), "{}", stderr(&text));
+    assert!(
+        stdout(&text).contains("\nIf-Match: \"a3f5c0de\""),
+        "{}",
+        stdout(&text)
+    );
+}
+
+/// Without `--quote` the publish carries no header, and the plan says none.
+#[test]
+fn tilesets_publish_without_a_quote_sends_no_header() {
+    let config = config_dir("tilesets-publish-no-quote");
+    let out = run(
+        &config,
+        &[
+            "-o",
+            "json",
+            "--username",
+            "zz-clitest",
+            "--token",
+            "sk.a-test-token",
+            "tilesets",
+            "publish",
+            "zz-clitest-tileset",
+            "--dry-run",
+        ],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(json(&stdout(&out)).get("headers").is_none());
+}

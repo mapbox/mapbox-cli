@@ -107,6 +107,19 @@ nests, and is typed `mapbox styles draft get`.
 [styles.draft.delete](#mapbox-styles-draft-delete)
 
 **[Tilesets](#tilesets)** —
+[tilesets.list](#mapbox-tilesets-list) ·
+[tilesets.get](#mapbox-tilesets-get) ·
+[tilesets.create](#mapbox-tilesets-create) ·
+[tilesets.update](#mapbox-tilesets-update) ·
+[tilesets.delete](#mapbox-tilesets-delete) ·
+[tilesets.get-recipe](#mapbox-tilesets-get-recipe) ·
+[tilesets.update-recipe](#mapbox-tilesets-update-recipe) ·
+[tilesets.validate-recipe](#mapbox-tilesets-validate-recipe) ·
+[tilesets.quote-publish](#mapbox-tilesets-quote-publish) ·
+[tilesets.publish](#mapbox-tilesets-publish) ·
+[tilesets.list-jobs](#mapbox-tilesets-list-jobs) ·
+[tilesets.get-job](#mapbox-tilesets-get-job) ·
+[tilesets.get-tilejson](#mapbox-tilesets-get-tilejson) ·
 [tilesets.get-tile](#mapbox-tilesets-get-tile) ·
 [tilesets.get-mvt](#mapbox-tilesets-get-mvt) ·
 [tilesets.query](#mapbox-tilesets-query)
@@ -473,7 +486,7 @@ No stored profiles. Run `mapbox auth login` to create one.
 
 ## API command groups
 
-35 operations across 9 command groups, plus six single-operation commands
+48 operations across 9 command groups, plus six single-operation commands
 with no group: `directions`, `isochrone`, `map-match`, `matrix`, `places`
 and `report`.
 Seven groups are generated from the OpenAPI specs vendored in `openapi/`;
@@ -484,8 +497,9 @@ hand-authored specs versioned in this repo's own `custom-openapi/`, see
 **A command group is not a spec file.** Which command group an operation belongs to is
 decided per operation, by an `x-mapbox-cli-command` extension the sync
 writes onto it, not by which file it was parsed from — so `sprites` is
-five operations out of the styles spec, and `tilesets` is one operation
-each out of the raster-tiles, vector-tiles and tilequery specs. Names that
+five operations out of the styles spec, and `tilesets` is Tilesets API
+v2's thirteen plus one each out of the raster-tiles, vector-tiles and
+tilequery specs. Names that
 used to be command groups — `maps`, `vectortiles`, `tilequery`,
 `static-images` and `static-tiles` — are gone because their last operation
 moved to `tilesets` or `static`.
@@ -500,9 +514,9 @@ moved to `tilesets` or `static`.
 | [`sprites`](#sprites) | **5** |
 | [`static`](#static) | **2** |
 | [`styles`](#styles) | **9** |
-| [`tilesets`](#tilesets) | **3** |
+| [`tilesets`](#tilesets) | **16** |
 
-The [Contents](#contents) list above names every one of the 41.
+The [Contents](#contents) list above names every one of the 54.
 
 **Everything else the Mapbox specs describe is not here at all.** Not
 hidden, not shipped as a command that refuses: absent from the spec content
@@ -3287,18 +3301,638 @@ beforehand.
 
 ## Tilesets
 
-Tiles by tileset id, plus the vector-tile lookup that keys off one: raster
-from the Raster Tiles API, vector from the Vector Tiles API, and `query`
-from the Tilequery API. Three operations, out of three different specs,
-under one command group (#116) — a caller asking about a tileset is asking
-the same kind of question regardless of which API answers it.
+Tilesets on Tilesets API v2, plus tiles by tileset id. Thirteen operations
+come from Tilesets API v2: create a tileset, edit its recipe, publish it and
+follow the job. The other three fetch tiles: raster from the Raster Tiles
+API, vector from the Vector Tiles API, and `query` from the Tilequery API.
+They are one command group (#116) because a caller asking about a tileset
+is asking the same kind of question whichever API answers it.
 
 Not to be confused with [`mapbox tilesets-cli`](#tilesets-cli), which
-forwards to the separately installed Python Tilesets CLI and shares
-nothing with this but the word.
+forwards to the separately installed Python Tilesets CLI. That one still
+manages tilesets made before Tilesets API v2.
+
+Every Tilesets API v2 call but `list` and `validate-recipe` needs
+`datasources:read` as well as a `tilesets:*` scope. `mapbox auth login`
+asks for it, so anyone who
+logged in before it did needs to run it again: the scope set is fixed when
+the login client registers.
+
+`<id>` is the tileset id within the account: `trees` for `user.trees`. The
+account comes from `--username` or the login, the same as for `styles`.
+
+Publishing takes two steps. `quote-publish` prices the publish and returns
+a quote id, and `publish --quote <id>` publishes only if that quote still
+describes the publish.
+
+The read commands, `validate-recipe` and `quote-publish` were run live on
+2026-12-08 with a token from `mapbox auth login`, and the captures below are
+that run, with the account replaced. `create`, `update`, `delete`,
+`update-recipe` and `publish` were not run live: their requests are
+`--dry-run` output and their responses are the API's documented examples.
+Neither was `get-job`: neither tileset on the account had a job.
 
 The two tile commands return bytes, so `--output` does not apply on
 them — redirect to a file. `query` returns GeoJSON.
+
+### `mapbox tilesets list`
+
+The tilesets an account owns, one page at a time (see
+[One page at a time](#one-page-at-a-time)).
+
+#### Parameters
+
+| Parameter | Effect |
+| --- | --- |
+| `--type <type>` | Only `vector`, `raster` or `rasterarray` tilesets. |
+| `--visibility <visibility>` | Only `public` or `private` tilesets. |
+| `--sortby <field>` | `created` or `modified`. |
+| `--limit <n>` | How many to return on this page, 1 to 500. |
+| `--start <cursor>` | The cursor the previous page's `More results` tip names. |
+
+#### Examples
+
+```sh
+mapbox tilesets list --username user
+mapbox tilesets list --username user --type vector --limit 1
+```
+
+#### Outputs
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+NAME         TILESETID
+earthquakes  user.7n1k0nijxvqa
+Untitled     user.r3xbdit500we
+
+Tips:
+  `-o json` for the response as the API sent it.
+  To see one row: add `--id earthquakes`
+```
+
+</td><td>
+
+```json
+[{"attribution":[],"created":"2026-10-27T09:03:11.323Z","description":"","modified":"2026-10-27T09:03:11.323Z","name":"earthquakes","owner":"user","tags":{"preview":{"modified":"2026-10-27T09:03:11.323Z","version":"a633e4f8c02c9ff5"}},"tilesetId":"user.7n1k0nijxvqa","type":"vector","visibility":"private"},{"attribution":[],"created":"2026-10-27T08:13:38.485Z","description":"","modified":"2026-10-27T08:13:38.485Z","name":"Untitled","owner":"user","tags":{"preview":{"modified":"2026-10-27T08:13:38.485Z","version":"f7eeebcbe2d89cbe"}},"tilesetId":"user.r3xbdit500we","type":"vector","visibility":"private"}]
+```
+
+</td></tr>
+</table>
+
+With `--limit 1`, the tips end with the next page's cursor. The API sorts
+by `modified` unless told otherwise, and the tip carries that along:
+
+```
+  More results: add `--sortby modified --limit 1 --start eyJ0aWxlc2V0TW9kaWZpZWRTayI6IjIwMjYtMTAtMjdUMDk6MDM6MTEuMzIzWiIsInNrIjoidXNlci43bjFrMG5panh2cWEiLCJwayI6InVzZXI6dGlsZXNldCJ9` for the next page.
+```
+
+### `mapbox tilesets get`
+
+A tileset's metadata and tags. `tags.preview` is the version the working
+recipe last produced, and `tags.latest` the published one, so a `preview`
+that differs from `latest` means unpublished changes. This one was never
+published, so it has no `latest`.
+
+#### Parameters
+
+`<id>` is the tileset id within the account.
+
+#### Examples
+
+```sh
+mapbox tilesets get 7n1k0nijxvqa --username user
+```
+
+#### Outputs
+
+JSON, `-o text` pretty-printed and `-o json` on one line:
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+{
+  "attribution": [],
+  "created": "2026-10-27T09:03:11.323Z",
+  "description": "",
+  "modified": "2026-10-27T09:03:11.323Z",
+  "name": "earthquakes",
+  "owner": "user",
+  "tags": {
+    "preview": {
+      "modified": "2026-10-27T09:03:11.323Z",
+      "version": "a633e4f8c02c9ff5"
+    }
+  },
+  "tilesetId": "user.7n1k0nijxvqa",
+  "type": "vector",
+  "visibility": "private"
+}
+```
+
+</td><td>
+
+```json
+{"attribution":[],"created":"2026-10-27T09:03:11.323Z","description":"","modified":"2026-10-27T09:03:11.323Z","name":"earthquakes","owner":"user","tags":{"preview":{"modified":"2026-10-27T09:03:11.323Z","version":"a633e4f8c02c9ff5"}},"tilesetId":"user.7n1k0nijxvqa","type":"vector","visibility":"private"}
+```
+
+</td></tr>
+</table>
+
+### `mapbox tilesets create`
+
+Create a tileset, empty or with a recipe. Requires `tilesets:write` and
+`datasources:read`.
+
+#### Parameters
+
+`<id>` is the new tileset's id within the account. The body goes through
+`--data`, as JSON with any of `name`, `description`, `attribution`,
+`visibility` and `recipe`.
+
+#### Examples
+
+```sh
+mapbox tilesets create trees --username user --data '{
+  "name": "Trees",
+  "recipe": {"version": 1, "layers": {"trees": {
+    "source": "mapbox://datasource/user/trees/main", "minzoom": 1, "maxzoom": 3}}}
+}'
+```
+
+#### Outputs
+
+Not captured live. The request, from `--dry-run`:
+
+```
+Dry run — nothing was sent.
+POST https://api.mapbox.com/tilesets/v2/user.trees?access_token=<redacted>
+Body: 131 bytes of application/json from --data
+```
+
+The API's documented `201`, the created tileset:
+
+```json
+{"tilesetId":"penny.trees","owner":"penny","name":"Trees","description":"Street trees, refreshed nightly","attribution":[{"text":"City open data","link":"https://example.com/open-data"}],"type":"vector","visibility":"private","created":"2026-07-15T00:00:00.000Z","modified":"2026-07-15T00:00:00.000Z","tags":{"preview":{"version":"aaaabbbbccccdddd","modified":"2026-07-15T00:00:00.000Z"}}}
+```
+
+### `mapbox tilesets update`
+
+Change a tileset's `name`, `description`, `attribution` or `visibility`.
+Only the fields in the body change. The recipe changes through
+[`update-recipe`](#mapbox-tilesets-update-recipe).
+
+#### Parameters
+
+`<id>` is the tileset id within the account. The body goes through
+`--data`.
+
+#### Examples
+
+```sh
+mapbox tilesets update trees --username user \
+  --data '{"name": "Trees 2026", "visibility": "public"}'
+```
+
+#### Outputs
+
+Not captured live. The request, from `--dry-run`:
+
+```
+Dry run — nothing was sent.
+PATCH https://api.mapbox.com/tilesets/v2/user.trees?access_token=<redacted>
+Body: 43 bytes of application/json from --data
+```
+
+The API's documented `200`, the updated tileset:
+
+```json
+{"tilesetId":"penny.trees","owner":"penny","name":"Trees 2026","description":"Street trees, refreshed nightly","attribution":[{"text":"City open data","link":"https://example.com/open-data"}],"type":"vector","visibility":"public","created":"2026-07-15T00:00:00.000Z","modified":"2026-08-03T00:00:00.000Z","tags":{"preview":{"version":"aaaabbbbccccdddd","modified":"2026-08-02T00:00:00.000Z"},"latest":{"version":"def4567890123abc","modified":"2026-07-15T00:00:00.000Z"}}}
+```
+
+### `mapbox tilesets delete`
+
+Delete a tileset. Asks for confirmation at a terminal, like every
+`DELETE`; `--yes` skips it.
+
+#### Parameters
+
+`<id>` is the tileset id within the account.
+
+`--dry-run` prints the request without sending it and without asking.
+
+#### Examples
+
+```sh
+mapbox tilesets delete trees --username user
+```
+
+#### Outputs
+
+Not captured live. The API documents a `204` with no body, which the CLI
+confirms the way it does every other delete:
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+Deleted trees.
+```
+
+</td><td>
+
+```json
+{"command":"tilesets delete","ok":true,"status":204}
+```
+
+</td></tr>
+</table>
+
+### `mapbox tilesets get-recipe`
+
+The working recipe, and the preview version it produced.
+
+#### Parameters
+
+`<id>` is the tileset id within the account.
+
+#### Examples
+
+```sh
+mapbox tilesets get-recipe 7n1k0nijxvqa --username user
+```
+
+#### Outputs
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+{
+  "recipe": {
+    "layers": {
+      "jy4b2gwfq6i54jqpnw65": {
+        "features": {
+          "simplification": 1
+        },
+        "maxzoom": 12,
+        "minzoom": 0,
+        "source": "mapbox://datasource/user/jy4b2gwfq6i54jqpnw65/7n1k0nijxvqa"
+      }
+    },
+    "version": 1
+  },
+  "version": "a633e4f8c02c9ff5"
+}
+```
+
+</td><td>
+
+```json
+{"recipe":{"layers":{"jy4b2gwfq6i54jqpnw65":{"features":{"simplification":1},"maxzoom":12,"minzoom":0,"source":"mapbox://datasource/user/jy4b2gwfq6i54jqpnw65/7n1k0nijxvqa"}},"version":1},"version":"a633e4f8c02c9ff5"}
+```
+
+</td></tr>
+</table>
+
+### `mapbox tilesets update-recipe`
+
+Replace the working recipe. The tileset gets a new preview version; nothing
+is published until [`publish`](#mapbox-tilesets-publish).
+
+#### Parameters
+
+`<id>` is the tileset id within the account. The recipe itself, with
+`version` and `layers`, goes through `--data`.
+
+#### Examples
+
+```sh
+mapbox tilesets update-recipe trees --username user --data @recipe.json
+```
+
+#### Outputs
+
+Not captured live. The request, from `--dry-run`:
+
+```
+Dry run — nothing was sent.
+PUT https://api.mapbox.com/tilesets/v2/user.trees/recipe?access_token=<redacted>
+Body: 106 bytes of application/json from --data
+```
+
+The API's documented `200`, the stored recipe and its new preview version:
+
+```json
+{"recipe":{"version":1,"layers":{"trees":{"source":"mapbox://datasource/penny/2e3209e947/main","minzoom":1,"maxzoom":3}}},"version":"aaaabbbbccccdddd"}
+```
+
+### `mapbox tilesets validate-recipe`
+
+Check a recipe without storing it. Requires `tilesets:write`, but no
+tileset.
+
+#### Parameters
+
+The recipe goes through `--data`.
+
+#### Examples
+
+```sh
+mapbox tilesets validate-recipe --data @recipe.json
+```
+
+#### Outputs
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+valid  yes
+
+Tip: `-o json` for the response as the API sent it.
+```
+
+</td><td>
+
+```json
+{"valid":true}
+```
+
+</td></tr>
+</table>
+
+An invalid recipe is still a `200`, and the command exits 0: read `valid`.
+With `maxzoom` set to 30:
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+errors  layers.quakes.maxzoom cannot be larger than 22.
+valid   no
+
+Tip: `-o json` for the response as the API sent it.
+```
+
+</td><td>
+
+```json
+{"errors":["layers.quakes.maxzoom cannot be larger than 22."],"valid":false}
+```
+
+</td></tr>
+</table>
+
+### `mapbox tilesets quote-publish`
+
+What publishing the working recipe would cost, in compute units (CU),
+and a quote id for [`publish --quote`](#mapbox-tilesets-publish). Submits
+no job, changes nothing and bills nothing.
+
+#### Parameters
+
+`<id>` is the tileset id within the account.
+
+#### Examples
+
+```sh
+mapbox tilesets quote-publish 7n1k0nijxvqa --username user
+```
+
+#### Outputs
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+cu      2.16
+id      105b3c222b1617ac2f41a56cc0032b076800227b2040c124c2eceecb441da23d
+status  ready
+
+Tip: `-o json` for the response as the API sent it.
+```
+
+</td><td>
+
+```json
+{"cu":2.16,"id":"105b3c222b1617ac2f41a56cc0032b076800227b2040c124c2eceecb441da23d","status":"ready"}
+```
+
+</td></tr>
+</table>
+
+The first quote of a recipe can take a moment. Until it is ready the
+answer is `status: planning` with `retry_after_ms`; run the command again
+after that long. When the last publish already covers the working recipe,
+the answer is `status: no_work` with a `cu` of 0.
+
+### `mapbox tilesets publish`
+
+Publish the working recipe: start a tiling job whose result `tags.latest`
+moves to. The response only acknowledges the job; follow it with
+[`list-jobs`](#mapbox-tilesets-list-jobs) or
+[`get-job`](#mapbox-tilesets-get-job).
+
+#### Parameters
+
+`<id>` is the tileset id within the account.
+
+`--quote <id>` is the id `quote-publish` returned. It is sent as the
+`If-Match` header, in double quotes, which the CLI adds. With it the
+publish goes ahead only if the quote still describes it; if the recipe or
+its sources changed since, or another job was published, the API answers
+412 and nothing is published.
+
+#### Examples
+
+```sh
+mapbox tilesets publish trees --username user \
+  --quote 105b3c222b1617ac2f41a56cc0032b076800227b2040c124c2eceecb441da23d
+```
+
+#### Outputs
+
+Not captured live. The request, from `--dry-run`:
+
+```
+Dry run — nothing was sent.
+POST https://api.mapbox.com/tilesets/v2/user.trees/publish?access_token=<redacted>
+If-Match: "105b3c222b1617ac2f41a56cc0032b076800227b2040c124c2eceecb441da23d"
+```
+
+The API's documented `202`, a job started:
+
+```json
+{"message":"Processing penny.trees","jobId":"cl4fj2hkw0001s7q9d2yh7xnl"}
+```
+
+And its `200` when the working recipe is already published, with no job
+submitted:
+
+```json
+{"message":"penny.trees is already published at version def4567890123abc. Nothing to process.","jobId":null,"version":"def4567890123abc"}
+```
+
+### `mapbox tilesets list-jobs`
+
+A tileset's publish jobs, one page at a time (see
+[One page at a time](#one-page-at-a-time)).
+
+#### Parameters
+
+`<id>` is the tileset id within the account.
+
+| Parameter | Effect |
+| --- | --- |
+| `--stage <stage>` | Only jobs in this stage: `preprocess`, `queued`, `processing`, `superseded`, `failed`, `success` or `complete`. |
+| `--limit <n>` | How many to return on this page, 1 to 500. |
+| `--start <cursor>` | The cursor the previous page's `More results` tip names. |
+
+#### Examples
+
+```sh
+mapbox tilesets list-jobs trees --username user --stage failed
+```
+
+#### Outputs
+
+A tileset that was never published has no jobs, and the API answers 404.
+Live, for the tileset above:
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+Error: user.7n1k0nijxvqa has no jobs. (HTTP 404)
+Fix: Nothing exists at that path. The id may be misspelled, or it may belong to an account other than the one this token is for.
+Next: mapbox auth whoami
+Docs: https://docs.mapbox.com/api/maps/
+```
+
+</td><td>
+
+```json
+{"code":"http_404","docs":["https://docs.mapbox.com/api/maps/"],"fix":"Nothing exists at that path. The id may be misspelled, or it may belong to an account other than the one this token is for.","message":"user.7n1k0nijxvqa has no jobs.","next_actions":["mapbox auth whoami"],"request_id":"cASY59aXdYZnV9c0cUjG7boQENBbhcgm7gGoXronDyiWi6ea818SXA==","status":404}
+```
+
+</td></tr>
+</table>
+
+The API's documented `200` for a tileset with one job:
+
+```json
+[{"id":"cl4fj2hkw0001s7q9d2yh7xnl","stage":"success","tilesetId":"penny.trees","errors":[],"warnings":[],"created":1785628800000,"created_nice":"Sun Aug 02 2026 00:00:00 GMT+0000 (Coordinated Universal Time)","completed":1785629400000,"published":1785628800000,"published_by_client":"api","filesize":1048576,"cu":1.25}]
+```
+
+### `mapbox tilesets get-job`
+
+One publish job: its stage, errors and warnings, and the recipe it ran.
+
+#### Parameters
+
+`<id>` is the tileset id within the account, and `<job-id>` the job's id,
+as `publish` or `list-jobs` reports it.
+
+#### Examples
+
+```sh
+mapbox tilesets get-job trees cl4fj2hkw0001s7q9d2yh7xnl --username user
+```
+
+#### Outputs
+
+Not captured live. The API's documented `200`:
+
+```json
+{"id":"cl4fj2hkw0001s7q9d2yh7xnl","stage":"success","tilesetId":"penny.trees","version":"aaaabbbbccccdddd","errors":[],"warnings":[],"created":1785628800000,"created_nice":"Sun Aug 02 2026 00:00:00 GMT+0000 (Coordinated Universal Time)","completed":1785629400000,"published":1785628800000,"published_by_client":"api","filesize":1048576,"cu":1.25,"recipe":{"version":1,"layers":{"trees":{"source":"mapbox://datasource/penny/2e3209e947/0d2f6a1c9b3e","minzoom":1,"maxzoom":3}}}}
+```
+
+### `mapbox tilesets get-tilejson`
+
+The TileJSON document for one or more tilesets: bounds, zoom range, layers
+and tile URLs.
+
+#### Parameters
+
+`<tileset-id>` is the full id, account included: `user.trees`, or
+`mapbox.mapbox-streets-v8`. Several may be given, separated by commas.
+
+`--secure <any>` asks for HTTPS tile URLs. The API ignores the value, but
+the flag needs one: `--secure 1`.
+
+#### Examples
+
+```sh
+mapbox tilesets get-tilejson user.7n1k0nijxvqa
+mapbox tilesets get-tilejson mapbox.mapbox-streets-v8 --secure 1
+```
+
+#### Outputs
+
+The `tiles` URLs carry the token the request was made with, so the output
+is as private as the token. Live, with the token replaced by `<token>`:
+
+```
+{
+  "attribution": "",
+  "bounds": [
+    -180,
+    -85.05112877980659,
+    180,
+    85.0511287798066
+  ],
+  "center": [
+    0,
+    0,
+    0
+  ],
+  "created": 1794262892115,
+  "created_by_client": "dataworkbench",
+  "filesize": 0,
+  "format": "pbf",
+  "id": "user.7n1k0nijxvqa",
+  "mapbox_logo": true,
+  "maxzoom": 12,
+  "minzoom": 0,
+  "modified": 1794262892115,
+  "mts": true,
+  "name": "earthquakes",
+  "private": true,
+  "published": null,
+  "scheme": "xyz",
+  "tilejson": "3.0.0",
+  "tiles": [
+    "http://a.tiles.mapbox.com/v4/user.7n1k0nijxvqa/{z}/{x}/{y}.vector.pbf?access_token=<token>",
+    "http://b.tiles.mapbox.com/v4/user.7n1k0nijxvqa/{z}/{x}/{y}.vector.pbf?access_token=<token>"
+  ],
+  "tileset_precisions": {
+    "free": 0
+  },
+  "tilesets_api_version": 2,
+  "vector_layers": [
+    {
+      "fields": {},
+      "id": "jy4b2gwfq6i54jqpnw65",
+      "maxzoom": 22,
+      "minzoom": 0,
+      "source": "user.7n1k0nijxvqa",
+      "source_name": "earthquakes"
+    }
+  ],
+  "webpage": "https://studio.mapbox.com/tilesets/user.7n1k0nijxvqa"
+}
+```
 
 ### `mapbox tilesets get-tile`
 

@@ -22,6 +22,11 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- New `mapbox datasources` command group, on the Interlaken API: `list`,
+  `get`, `create`, `get-version`, `set-branch`, `delete-branch` and
+  `upload-status`. They need the `datasources:list`, `datasources:read` and
+  `datasources:write` scopes, so log in again if your login predates them.
+  No existing command changes.
 - `tilesets query --help` now says which values the API rejects. No flag
   is added or removed.
 - The telemetry event of a command that uses no token, such as `--version`,

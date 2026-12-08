@@ -468,6 +468,14 @@ const WITHHELD_OPERATIONS: &[(&str, &str, &str)] = &[
         "legacy v1-v3 API rejects modern tokens",
     ),
     ("maps", "getLegacyTile", "legacy v1-v3 API is retired"),
+    // The three steps of one upload, which only work in order and with the
+    // upload id carried from the first to the others. A command each would
+    // leave that to the caller. They are meant to be sent together by one
+    // `datasources upload` command, which reads their request shape from
+    // this spec.
+    ("datasources", "initUploadV3", "a step of an upload"),
+    ("datasources", "uploadChunkV3", "a step of an upload"),
+    ("datasources", "commitUploadV3", "a step of an upload"),
 ];
 
 fn withheld(service_name: &str, operation_id: &str) -> bool {
@@ -797,6 +805,10 @@ pub const MAPBOX_SPEC_ENTRIES: &[SpecEntry] = &[
     SpecEntry {
         name: "accounts",
         yaml: include_str!("../openapi/api-accounts/tokens-api.yaml"),
+    },
+    SpecEntry {
+        name: "datasources",
+        yaml: include_str!("../openapi/api-sources/api-sources.production.v1.yaml"),
     },
     SpecEntry {
         name: "fonts",

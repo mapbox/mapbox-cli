@@ -32,6 +32,10 @@ that may never merge. They are not releases and are not listed here.
 - An API parameter the spec places in a header is sent as a request
   header, shown by `--dry-run` and `--debug`, and listed in `--schema` with
   `location: "header"`.
+- The Linux binaries use mimalloc instead of musl's allocator, so reading
+  and printing a large response takes about half as long (a 40 MB style
+  went from about 630 ms to about 300 ms). Output and exit codes are
+  unchanged, and the macOS and Windows binaries are not affected.
 - `tilesets query --help` now says which values the API rejects. No flag
   is added or removed.
 - The telemetry event of a command that uses no token, such as `--version`,

@@ -7,6 +7,17 @@ use clap::builder::{
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
+/// The Linux binaries link musl statically, and musl's own `malloc` is the
+/// slowest part of reading a large response: every JSON body becomes a
+/// `serde_json::Value` tree, one allocation per node, and is written back out
+/// from it. mimalloc takes a 40 MB body from about 630 ms to about 300 ms and
+/// a 200-feature one from about 20 ms to about 12 ms. Other targets keep the
+/// system allocator, which was never the bottleneck there. The Cargo.toml
+/// entry has the rest.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// The repository's URL, as a macro so that `concat!` can build links on it
 /// in a `const`, such as `remedy`'s table. Defined ahead of the modules,
 /// which see it only from here on.

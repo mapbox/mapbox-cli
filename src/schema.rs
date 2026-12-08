@@ -170,7 +170,8 @@ pub(crate) struct Argument {
     pub(crate) description: Option<String>,
     #[serde(skip_serializing_if = "is_false")]
     pub(crate) repeatable: bool,
-    /// Where the value ends up in the request: `path`, `query` or `body`.
+    /// Where the value ends up in the request: `path`, `query`, `header` or
+    /// `body`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) location: Option<&'static str>,
     /// `global` for an argument this command needs but does not declare —
@@ -194,7 +195,8 @@ pub(crate) struct Argument {
     pub(crate) required_one_of: Vec<String>,
     /// The URL placeholder this argument's value is substituted into, where
     /// the two are not named the same thing — `--username` fills `{owner}`
-    /// and `{account}` as well as `{username}`.
+    /// and `{account}` as well as `{username}`. For a header, the header's
+    /// name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fills: Option<String>,
     /// Whether passing an empty string leaves this positional out of the
@@ -550,7 +552,16 @@ fn api_command(app: &Command, svc: &ServiceSpec, op: &Operation) -> CommandEntry
 
     arguments.extend(username_argument(op));
 
-    arguments.extend(op.query_params.iter().map(|param| {
+    let flags = op
+        .query_params
+        .iter()
+        .map(|param| (param, "query", None))
+        .chain(
+            op.header_params
+                .iter()
+                .map(|param| (param, "header", Some(param.name.clone()))),
+        );
+    arguments.extend(flags.map(|(param, location, fills)| {
         let kind = if param.is_boolean {
             ArgKind::Flag
         } else {
@@ -559,8 +570,9 @@ fn api_command(app: &Command, svc: &ServiceSpec, op: &Operation) -> CommandEntry
         Argument {
             flag: Some(format!("--{}", param.arg_name)),
             required: param.required,
-            location: Some("query"),
+            location: Some(location),
             accepts_false: param.is_boolean,
+            fills,
             ..parameter(param, kind)
         }
     }));

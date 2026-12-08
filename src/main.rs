@@ -300,7 +300,7 @@ fn build_operation_command(op: &spec::Operation) -> Command {
         cmd = cmd.arg(arg);
     }
 
-    for param in &op.query_params {
+    for param in op.flag_params() {
         let arg = if param.is_boolean {
             // Present means `true`, as before, and `--flag=false` sends
             // `false`: several of these default to true at the API
@@ -2671,7 +2671,7 @@ mod tests {
                 if !op.is_mutating() {
                     continue;
                 }
-                for param in op.path_params.iter().chain(&op.query_params) {
+                for param in op.path_params.iter().chain(op.flag_params()) {
                     assert_ne!(
                         param.arg_name,
                         executor::DRY_RUN_ARG,
@@ -2744,7 +2744,7 @@ mod tests {
                 for param in op
                     .path_params
                     .iter()
-                    .chain(&op.query_params)
+                    .chain(op.flag_params())
                     .filter(|p| !p.is_boolean && !p.enum_values.is_empty())
                 {
                     let arg = op_cmd

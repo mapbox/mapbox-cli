@@ -25,6 +25,9 @@ pub struct Operation {
     pub path_template: String,
     pub path_params: Vec<Parameter>,
     pub query_params: Vec<Parameter>,
+    /// `in: header` parameters, sent as request headers under their spec
+    /// name. Flags like the query parameters; see [`Self::flag_params`].
+    pub header_params: Vec<Parameter>,
     /// What the spec says this operation's request body may carry, if it
     /// takes one at all.
     pub body: Option<RequestBody>,
@@ -620,6 +623,12 @@ impl Operation {
         }
     }
 
+    /// The parameters typed as `--flags`: the query parameters, then the
+    /// header ones. Only where the value is sent differs.
+    pub fn flag_params(&self) -> impl Iterator<Item = &Parameter> {
+        self.query_params.iter().chain(&self.header_params)
+    }
+
     /// Whether this is a service's own health check, rather than something
     /// a person or an agent would actually want to call.
     ///
@@ -1153,10 +1162,10 @@ pub fn parse_spec(service_name: &str, yaml: &str) -> Result<ServiceSpec> {
             op_params.extend(collect_parameters(op, "parameters", &doc));
 
             let mut seen = std::collections::HashSet::new();
-            op_params.retain(|p| seen.insert(p.name.clone()));
+            op_params.retain(|(p, _)| seen.insert(p.name.clone()));
 
             // Skip access_token params (handled globally)
-            op_params.retain(|p| {
+            op_params.retain(|(p, _)| {
                 !matches!(
                     p.name.to_lowercase().as_str(),
                     "access_token" | "accesstoken"
@@ -1165,18 +1174,26 @@ pub fn parse_spec(service_name: &str, yaml: &str) -> Result<ServiceSpec> {
 
             let mut path_params = vec![];
             let mut query_params = vec![];
+            let mut header_params = vec![];
 
-            for mut p in op_params {
+            for (mut p, in_header) in op_params {
                 // Auto-filled from the global `--username`; see
                 // ACCOUNT_PLACEHOLDERS.
                 if ACCOUNT_PLACEHOLDERS.contains(&p.name.as_str()) {
                     continue;
+                }
+                // Header names are case-insensitive and usually capitalized
+                // (`If-Match`); a flag is lowercase.
+                if in_header {
+                    p.arg_name = p.arg_name.to_ascii_lowercase();
                 }
                 if let Some(arg_name) = arg_name_override(service_name, &p.name) {
                     p.arg_name = arg_name.to_string();
                 }
                 if path_str.contains(&format!("{{{}}}", p.name)) {
                     path_params.push(p);
+                } else if in_header {
+                    header_params.push(p);
                 } else {
                     query_params.push(p);
                 }
@@ -1255,6 +1272,7 @@ pub fn parse_spec(service_name: &str, yaml: &str) -> Result<ServiceSpec> {
                 path_template: path_str.to_string(),
                 path_params,
                 query_params,
+                header_params,
                 body,
                 body_fields,
                 variadic_body_array,
@@ -1525,7 +1543,8 @@ fn is_binary_schema(schema: &Value) -> bool {
     binary(schema) || binary(&schema["items"])
 }
 
-fn collect_parameters(node: &Value, key: &str, full_spec: &Value) -> Vec<Parameter> {
+/// Each parameter, and whether it is `in: header`.
+fn collect_parameters(node: &Value, key: &str, full_spec: &Value) -> Vec<(Parameter, bool)> {
     let params_val = &node[key];
     let seq = match params_val.as_sequence() {
         Some(s) => s,
@@ -1544,7 +1563,7 @@ fn collect_parameters(node: &Value, key: &str, full_spec: &Value) -> Vec<Paramet
         };
 
         if let Some(param) = parse_parameter(&resolved) {
-            result.push(param);
+            result.push((param, resolved["in"].as_str() == Some("header")));
         }
     }
     result

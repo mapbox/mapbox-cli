@@ -150,7 +150,7 @@ struct Invalid {
     /// The first invalid feature, counted from 0 across the whole input.
     /// `None` when what failed is the input around the features.
     index: Option<usize>,
-    /// The line or record it is in, when the input holds more than one text.
+    /// The line or record it is in, when the input is read by line or record.
     place: Option<Place>,
     reason: String,
 }
@@ -228,7 +228,8 @@ fn read_start<R: Read>(mut input: R, len: usize) -> io::Result<(Vec<u8>, R)> {
 /// separator, as one GeoJSON text per line when its first line is JSON on
 /// its own, and otherwise as one GeoJSON text, such as pretty-printed JSON.
 /// Lines and records are read one at a time; one GeoJSON text is held in
-/// memory whole.
+/// memory whole, and so is input whose first line is not JSON on its own,
+/// line-delimited or not.
 fn check_text(input: impl BufRead) -> Result<usize, Failure> {
     let (mut start, input) =
         read_start(input, BYTE_ORDER_MARK.len()).map_err(|e| read_failure(e, 0))?;
@@ -247,7 +248,7 @@ fn check_text(input: impl BufRead) -> Result<usize, Failure> {
             let count = check_value(&value, 0, Some(place))?;
             check_chunks(lines, count)
         }
-        Err(line_error) => check_whole(lines, place.number, line_error),
+        Err(line_error) => check_whole(lines, place.number, line_error.into()),
     }
 }
 
@@ -291,9 +292,10 @@ fn check_whole(
         .map_err(|e| read_failure(e, 0))?;
     match parse(&text, None) {
         Ok(value) => check_value(&value, 0, None),
-        // Line-delimited input with a broken first line, rather than one text.
-        Err(_) if second_line_is_json(&text[blank..]) => Err(line_error),
-        Err(text_error) => Err(text_error),
+        // Line-delimited input with a broken first line, rather than one text,
+        // unless the text was cut short: then its end is what is wrong.
+        Err(e) if !e.eof && second_line_is_json(&text[blank..]) => Err(line_error),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -370,9 +372,22 @@ fn is_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
+/// Why a text is not JSON.
+struct ParseError {
+    failure: Failure,
+    /// Whether the text ended before its JSON did.
+    eof: bool,
+}
+
+impl From<ParseError> for Failure {
+    fn from(e: ParseError) -> Self {
+        e.failure
+    }
+}
+
 /// `text` as JSON, or why it is not, as a failure at `place`.
-fn parse(text: &[u8], place: Option<Place>) -> Result<Value, Failure> {
-    let reason = match std::str::from_utf8(text) {
+fn parse(text: &[u8], place: Option<Place>) -> Result<Value, ParseError> {
+    let (reason, eof) = match std::str::from_utf8(text) {
         Ok(text) => match serde_json::from_str(text) {
             Ok(value) => return Ok(value),
             Err(e) => {
@@ -385,10 +400,11 @@ fn parse(text: &[u8], place: Option<Place>) -> Result<Value, Failure> {
                 } else {
                     "it is not JSON"
                 };
-                format!(
+                let reason = format!(
                     "{verdict} ({problem} {})",
                     position(place, e.line(), e.column())
-                )
+                );
+                (reason, e.is_eof())
             }
         },
         Err(e) => {
@@ -399,10 +415,14 @@ fn parse(text: &[u8], place: Option<Place>) -> Result<Value, Failure> {
                 .map_or(0, |newline| newline + 1);
             let line = before.iter().filter(|&&b| b == b'\n').count() + 1;
             let column = before.len() - line_start + 1;
-            format!("it is not valid UTF-8 ({})", position(place, line, column))
+            let reason = format!("it is not valid UTF-8 ({})", position(place, line, column));
+            (reason, false)
         }
     };
-    Err(Failure::invalid(None, place, reason))
+    Err(ParseError {
+        failure: Failure::invalid(None, place, reason),
+        eof,
+    })
 }
 
 /// Where in a text a problem is, as serde_json words it. A line has only

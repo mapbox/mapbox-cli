@@ -1311,7 +1311,9 @@ decompress, are invalid, because the API rejects them. Data after the last
 gzip member counts as gzip that does not decompress.
 
 Line-delimited input is read a line at a time, but one GeoJSON text is held
-in memory whole. A path has to be a regular file: to check a stream, pipe it
+in memory whole. If the first line is not JSON on its own, the whole input
+is read as one text, so line-delimited input with a broken first line is
+held whole too. A path has to be a regular file: to check a stream, pipe it
 to stdin.
 
 Each feature is checked against [RFC 7946](https://www.rfc-editor.org/rfc/rfc7946):
@@ -1338,12 +1340,13 @@ Where neither RFC 7946 nor the API says, nothing is reported:
   null geometry;
 - blank lines pass;
 - any line may be any GeoJSON text, a FeatureCollection included;
-- RFC 8142 record separators may start each text;
+- the input may be an RFC 8142 sequence, with a record separator before
+  each text;
 - a byte order mark is ignored.
 
 A lone `\r` does not end a line. JSON past the parser's limits cannot be
-read, and is invalid: a number out of a 64-bit float's range, nesting deeper
-than 128 levels, or a lone surrogate in a `\u` escape. RFC 8259 lets a
+read, and is invalid: a number out of a 64-bit float's range, nesting 128 or
+more levels deep, or a lone surrogate in a `\u` escape. RFC 8259 lets a
 parser limit numbers and nesting, and leaves lone surrogates to it.
 
 #### Parameters

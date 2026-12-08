@@ -471,8 +471,8 @@ const WITHHELD_OPERATIONS: &[(&str, &str, &str)] = &[
     // The three steps of one upload, which only work in order and with the
     // upload id carried from the first to the others. A command each would
     // leave that to the caller. They are meant to be sent together by one
-    // `datasources upload` command, which reads their request shape from
-    // this spec.
+    // `datasources upload` command, which will read their request shape
+    // from this spec.
     ("datasources", "initUploadV3", "a step of an upload"),
     ("datasources", "uploadChunkV3", "a step of an upload"),
     ("datasources", "commitUploadV3", "a step of an upload"),

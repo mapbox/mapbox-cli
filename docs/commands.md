@@ -615,8 +615,8 @@ Three things worth knowing about the read forms:
 - **The timeout changes with it.** A typed `--data` is capped by the command
   line at a megabyte or so and gets the 60-second budget; `@<path>` and `@-`
   are unbounded and get the same 900 seconds `--file` does.
-- **`@-` suppresses the confirmation on a delete.** Of the five operations
-  that take `--data`, only `mapbox sprites delete-batch` is a `DELETE`, and
+- **`@-` suppresses the confirmation on a delete.** Of the operations that
+  take `--data`, only `mapbox sprites delete-batch` is a `DELETE`, and
   a question needs stdin to be a terminal — which a pipe is not. So piping a
   body into it sends it unasked, exactly as `< file` always did. Use
   `@<path>` rather than `@-` to keep the prompt, or pass `--yes` to say the
@@ -1202,7 +1202,7 @@ terminal, like every `DELETE`; `--yes` skips it.
 #### Parameters
 
 `<id>` is the datasource's id and `<branch>` the branch to delete. `main`
-can't be deleted: the API answers 409.
+can't be deleted: the API documents a 409 for it.
 
 `--dry-run` prints the request without sending it and without asking.
 
@@ -1257,7 +1257,7 @@ was no upload id to read. The API's documented response, which `-o text`
 renders as a field list:
 
 ```json
-{"upload_id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","owner":"user","id":"earthquakes","upload_type":"singlepart","operation":"append","branch":"main","version":"5321189478896780330","status":"completed","total_chunks":1,"ingested_chunks":1,"created_at":"2026-11-10T18:41:55Z","updated_at":"2026-11-10T18:42:07Z"}
+{"upload_id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","owner":"user","id":"earthquakes","upload_type":"singlepart","operation":"append","branch":"main","version":"799472732836490112","status":"completed","total_chunks":1,"ingested_chunks":1,"created_at":"2026-11-10T18:41:55Z","updated_at":"2026-11-10T18:42:07Z"}
 ```
 
 ---

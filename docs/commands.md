@@ -3309,12 +3309,11 @@ They are one command group (#116) because a caller asking about a tileset
 is asking the same kind of question whichever API answers it.
 
 Not to be confused with [`mapbox tilesets-cli`](#tilesets-cli), which
-forwards to the separately installed Python Tilesets CLI. That one still
-manages tilesets made before Tilesets API v2.
+forwards to the separately installed Python Tilesets CLI.
 
-Every Tilesets API v2 call but `list` and `validate-recipe` needs
-`datasources:read` as well as a `tilesets:*` scope. `mapbox auth login`
-asks for it, so anyone who
+Reading a tileset, its recipe or its jobs, quoting a publish, and every
+change need `datasources:read` as well as a `tilesets:*` scope; `list` and
+`validate-recipe` don't. `mapbox auth login` asks for it, so anyone who
 logged in before it did needs to run it again: the scope set is fixed when
 the login client registers.
 
@@ -3471,7 +3470,7 @@ Not captured live. The request, from `--dry-run`:
 ```
 Dry run — nothing was sent.
 POST https://api.mapbox.com/tilesets/v2/user.trees?access_token=<redacted>
-Body: 131 bytes of application/json from --data
+Body: 154 bytes of application/json from --data
 ```
 
 The API's documented `201`, the created tileset:
@@ -3505,7 +3504,7 @@ Not captured live. The request, from `--dry-run`:
 ```
 Dry run — nothing was sent.
 PATCH https://api.mapbox.com/tilesets/v2/user.trees?access_token=<redacted>
-Body: 43 bytes of application/json from --data
+Body: 46 bytes of application/json from --data
 ```
 
 The API's documented `200`, the updated tileset:
@@ -3823,7 +3822,7 @@ Docs: https://docs.mapbox.com/api/maps/
 </td><td>
 
 ```json
-{"code":"http_404","docs":["https://docs.mapbox.com/api/maps/"],"fix":"Nothing exists at that path. The id may be misspelled, or it may belong to an account other than the one this token is for.","message":"user.7n1k0nijxvqa has no jobs.","next_actions":["mapbox auth whoami"],"request_id":"cASY59aXdYZnV9c0cUjG7boQENBbhcgm7gGoXronDyiWi6ea818SXA==","status":404}
+{"code":"http_404","docs":["https://docs.mapbox.com/api/maps/"],"fix":"Nothing exists at that path. The id may be misspelled, or it may belong to an account other than the one this token is for.","message":"user.7n1k0nijxvqa has no jobs.","next_actions":["mapbox auth whoami"],"request_id":"<request-id>","status":404}
 ```
 
 </td></tr>

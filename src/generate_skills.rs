@@ -907,8 +907,13 @@ fn describe(arg: &Argument) -> String {
             });
         }
     }
-    if let Some(location) = arg.location {
-        parts.push(format!("Sent in the request {location}."));
+    // For a header, `fills` is the header's name rather than a URL
+    // placeholder.
+    let header = arg.location == Some("header");
+    match (arg.location, &arg.fills) {
+        (Some("header"), Some(name)) => parts.push(format!("Sent as the `{name}` header.")),
+        (Some(location), _) => parts.push(format!("Sent in the request {location}.")),
+        (None, _) => {}
     }
     if let Some(content_type) = &arg.content_type {
         parts.push(format!("Sent as `{content_type}`."));
@@ -946,7 +951,7 @@ fn describe(arg: &Argument) -> String {
             .collect();
         parts.push(format!("Cannot be given with {}.", others.join(" or ")));
     }
-    if let Some(fills) = &arg.fills {
+    if let (Some(fills), false) = (&arg.fills, header) {
         parts.push(format!("Fills `{fills}` in the URL."));
     }
 
@@ -2205,6 +2210,22 @@ mod tests {
             1,
             "{}",
             describe(sprite)
+        );
+
+        // A header argument names its header, and nothing in the URL.
+        let quote = schema
+            .commands
+            .iter()
+            .find(|entry| entry.command == "mapbox tilesets publish")
+            .expect("tilesets publish is a command")
+            .arguments
+            .iter()
+            .find(|arg| arg.flag.as_deref() == Some("--quote"))
+            .expect("it takes --quote");
+        let described = describe(quote);
+        assert!(
+            described.contains("Sent as the `If-Match` header.") && !described.contains("URL"),
+            "{described}"
         );
     }
 

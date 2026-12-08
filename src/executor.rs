@@ -113,13 +113,13 @@ pub struct RunFlags {
     pub referer: Option<&'static str>,
 }
 
-/// `If-Match` and `If-None-Match` carry an entity tag, which HTTP writes in
-/// double quotes. A bare value gets them, so `tilesets publish --quote` takes
-/// the id as `tilesets quote-publish` prints it.
+/// `If-Match` carries an entity tag, which HTTP writes in double quotes. A
+/// bare value gets them, so `tilesets publish --quote` takes the id as
+/// `tilesets quote-publish` prints it. `*` and a weak tag (`W/"…"`) are
+/// already complete and go as given.
 fn header_value(name: &str, value: &str) -> String {
-    let entity_tag =
-        name.eq_ignore_ascii_case("if-match") || name.eq_ignore_ascii_case("if-none-match");
-    if entity_tag && !value.starts_with('"') {
+    let complete = value.starts_with('"') || value.starts_with("W/") || value == "*";
+    if name.eq_ignore_ascii_case("if-match") && !complete {
         format!("\"{value}\"")
     } else {
         value.to_string()
@@ -3017,6 +3017,15 @@ mod tests {
         let mut op = places_operation();
         op.service = "search".to_string();
         assert!(no_place_resolved(&op, &serde_json::json!({"results": []})).is_ok());
+    }
+
+    #[test]
+    fn an_entity_tag_is_quoted_only_when_it_is_bare() {
+        assert_eq!(super::header_value("If-Match", "abc"), "\"abc\"");
+        assert_eq!(super::header_value("if-match", "\"abc\""), "\"abc\"");
+        assert_eq!(super::header_value("If-Match", "W/\"abc\""), "W/\"abc\"");
+        assert_eq!(super::header_value("If-Match", "*"), "*");
+        assert_eq!(super::header_value("X-Other", "abc"), "abc");
     }
 
     /// An `in: header` parameter goes out as a header under its spec name,

@@ -387,8 +387,7 @@ CLI](https://github.com/mapbox/tilesets-cli):
 pipx install mapbox-tilesets       # Python 3.10+
 ```
 
-For a tileset on Tilesets API v2, use `mapbox tilesets` instead; the
-Tilesets CLI manages tilesets made before it.
+For Tilesets API v2, use `mapbox tilesets`.
 
 It uses the same token as every other command. `--output` and `--yes` don't
 apply here; `tilesets` has its own flags, so use `--force`/`-f` for its

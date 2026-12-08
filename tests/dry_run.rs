@@ -988,3 +988,27 @@ fn tilesets_publish_without_a_quote_sends_no_header() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(json(&stdout(&out)).get("headers").is_none());
 }
+
+/// A quote read from a CRLF file keeps its `\r`, which no header can carry.
+/// That is a usage error, not a plan for a request that cannot be sent.
+#[test]
+fn tilesets_publish_refuses_a_quote_no_header_can_carry() {
+    let config = config_dir("tilesets-publish-bad-quote");
+    let out = run(
+        &config,
+        &[
+            "--username",
+            "zz-clitest",
+            "--token",
+            "sk.a-test-token",
+            "tilesets",
+            "publish",
+            "zz-clitest-tileset",
+            "--quote",
+            "abc\r",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stdout(&out).is_empty());
+}

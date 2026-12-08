@@ -107,6 +107,18 @@ fn hyphen_leading_value_parser() -> impl clap::builder::TypedValueParser<Value =
     })
 }
 
+/// Refuses a value no header can carry, such as one with a line break, so it
+/// fails as a usage error rather than as a network error after `--dry-run`
+/// showed it being sent.
+fn header_value_parser() -> impl clap::builder::TypedValueParser<Value = String> {
+    StringValueParser::new().try_map(|raw: String| {
+        match reqwest::header::HeaderValue::from_str(&raw) {
+            Ok(_) => Ok(raw),
+            Err(_) => Err("a header value cannot contain control characters such as a line break"),
+        }
+    })
+}
+
 /// A bare `--foo`, or exactly one ASCII letter after a single `-` — the only
 /// two shapes this CLI's flags take, and one no coordinate pair, `ip` value
 /// or place name shares (those put a digit right after the `-`, not a
@@ -300,7 +312,12 @@ fn build_operation_command(op: &spec::Operation) -> Command {
         cmd = cmd.arg(arg);
     }
 
-    for param in op.flag_params() {
+    let flags = op
+        .query_params
+        .iter()
+        .map(|param| (param, false))
+        .chain(op.header_params.iter().map(|param| (param, true)));
+    for (param, in_header) in flags {
         let arg = if param.is_boolean {
             // Present means `true`, as before, and `--flag=false` sends
             // `false`: several of these default to true at the API
@@ -333,6 +350,8 @@ fn build_operation_command(op: &spec::Operation) -> Command {
                 arg = arg.value_parser(numeric_parser(kind));
             } else if HYPHEN_LEADING_VALUE_PARAMS.contains(&param.name.as_str()) {
                 arg = arg.value_parser(hyphen_leading_value_parser());
+            } else if in_header {
+                arg = arg.value_parser(header_value_parser());
             }
 
             arg

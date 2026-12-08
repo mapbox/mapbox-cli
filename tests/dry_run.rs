@@ -230,6 +230,69 @@ fn datasources_create_sends_its_body_fields_through_data() {
     );
 }
 
+/// `datasources upload` plans every request, one per part, and its query
+/// objects are built by hand rather than by the executor, so the token's
+/// redaction is checked here in both output modes.
+#[test]
+fn datasources_upload_plans_every_request_without_the_token() {
+    let config = config_dir("datasources-upload");
+    let file = config.join("earthquakes.geojson");
+    std::fs::write(&file, r#"{"type":"FeatureCollection","features":[]}"#).expect("write");
+    let args = |mode: &'static str| {
+        vec![
+            "-o".to_string(),
+            mode.to_string(),
+            "--username".to_string(),
+            "zz-clitest".to_string(),
+            "--token".to_string(),
+            "sk.a-test-token".to_string(),
+            "datasources".to_string(),
+            "upload".to_string(),
+            "zz-clitest-datasource".to_string(),
+            file.display().to_string(),
+            "--branch".to_string(),
+            "staging".to_string(),
+            "--dry-run".to_string(),
+        ]
+    };
+
+    for mode in ["json", "text"] {
+        let argv = args(mode);
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let out = run(&config, &argv);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(
+            !stdout(&out).contains("sk.a-test-token"),
+            "{}",
+            stdout(&out)
+        );
+        assert!(
+            !stderr(&out).contains("sk.a-test-token"),
+            "{}",
+            stderr(&out)
+        );
+    }
+
+    let argv = args("json");
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let plan = json(&stdout(&run(&config, &argv)));
+    let requests = plan["requests"].as_array().expect("a list of requests");
+    let methods: Vec<&str> = requests
+        .iter()
+        .map(|request| request["method"].as_str().expect("a method"))
+        .collect();
+    // Look up, create if missing, start, one part, commit.
+    assert_eq!(methods, ["GET", "POST", "POST", "POST", "POST"]);
+    let start = &requests[2];
+    assert_eq!(
+        start["url"],
+        "https://api.mapbox.com/db/v1/datasources/zz-clitest/zz-clitest-datasource/uploads"
+    );
+    assert_eq!(start["query"]["type"], "multipart");
+    assert_eq!(start["query"]["branch"], "staging");
+    assert_eq!(start["query"]["access_token"], "<redacted>");
+}
+
 /// A negative `--lon` is the case a flag parser gets wrong.
 #[test]
 fn field_flags_build_the_body_over_data() {

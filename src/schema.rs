@@ -427,6 +427,17 @@ fn commands(app: &Command, specs: &[ServiceSpec], path: &[String]) -> Vec<Comman
         }
     }
 
+    // Hand-written, under a generated group: the one subcommand by name, so
+    // the generated ones beside it are not listed twice.
+    let upload = crate::datasources_upload::COMMAND;
+    if wants(crate::datasources_upload::SERVICE) && wanted_command.is_none_or(|w| w == upload) {
+        out.extend(builtin_commands(
+            app,
+            crate::datasources_upload::SERVICE,
+            Some(upload),
+        ));
+    }
+
     if wants("auth") {
         out.extend(builtin_commands(app, "auth", wanted_command));
     }

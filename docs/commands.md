@@ -964,8 +964,9 @@ logged in before it did needs to run it again: the scope set is fixed when
 the login client registers.
 
 The captures below were run live on 2026-12-08, with the account and ids
-replaced: the read commands with a token from `mapbox auth login`, the write
-commands with a secret token that has `datasources:write`.
+replaced: `list`, `get` and `get-version` with a token from
+`mapbox auth login`, the others with a secret token that has
+`datasources:write`.
 
 ### `mapbox datasources list`
 
@@ -1247,18 +1248,47 @@ when the upload started.
 #### Examples
 
 ```sh
-mapbox datasources upload-status earthquakes 3fa85f64-5717-4562-b3fc-2c963f66afa6 --username user
+mapbox datasources upload-status volcanoes 3fa85f64-5717-4562-b3fc-2c963f66afa6 --username user
 ```
 
 #### Outputs
 
-Not captured live: nothing in this CLI can start an upload yet, so there
-was no upload id to read. The API's documented response, which `-o text`
-renders as a field list:
+This CLI can't start an upload yet, so the upload read here was started
+with the API directly: a two-point GeoJSON file, sent in one request. Once
+`completed`:
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+branch           main
+created_at       2026-12-08T14:55:01.948Z
+id               volcanoes
+ingested_chunks  1
+operation        append
+owner            user
+status           completed
+total_chunks     1
+updated_at       2026-12-08T14:55:04.956Z
+upload_id        3fa85f64-5717-4562-b3fc-2c963f66afa6
+upload_type      singlepart
+version          6055659217625658335
+
+Tip: `-o json` for the response as the API sent it.
+```
+
+</td><td>
 
 ```json
-{"upload_id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","owner":"user","id":"earthquakes","upload_type":"singlepart","operation":"append","branch":"main","version":"799472732836490112","status":"completed","total_chunks":1,"ingested_chunks":1,"created_at":"2026-11-10T18:41:55Z","updated_at":"2026-11-10T18:42:07Z"}
+{"branch":"main","created_at":"2026-12-08T14:55:01.948Z","id":"volcanoes","ingested_chunks":1,"operation":"append","owner":"user","status":"completed","total_chunks":1,"updated_at":"2026-12-08T14:55:04.956Z","upload_id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","upload_type":"singlepart","version":"6055659217625658335"}
 ```
+
+</td></tr>
+</table>
+
+Read straight after the upload started, `status` was `committed`,
+`ingested_chunks` was 0, and there was no `version`.
 
 ---
 ## Directions

@@ -516,7 +516,8 @@ The [Contents](#contents) list above names every one of the 48.
 
 **Everything else the Mapbox specs describe is not here at all.** Not
 hidden, not shipped as a command that refuses: absent from the spec content
-this binary compiles against.
+this binary compiles against, or, for the datasources upload steps, filtered
+out of it before any command is built (see below).
 A maintainer-only decision record tracks which operations are enabled, and
 the vendoring step that derives `openapi/` strips everything it does not
 mark `enabled`. So an operation left out answers exactly as a mistyped
@@ -1242,7 +1243,7 @@ there only once it is `completed`.
 
 #### Parameters
 
-`<id>` is the datasource's id. `<uploadId>` is the upload's id, returned
+`<id>` is the datasource's id. `<upload-id>` is the upload's id, returned
 when the upload started.
 
 #### Examples

@@ -1452,7 +1452,7 @@ fn body_field_parameters(
             let description = property["description"].as_str().map(first_paragraph);
             Ok(Parameter {
                 name: name.to_string(),
-                arg_name: name.replace('_', "-"),
+                arg_name: cli_name(name),
                 required,
                 description: match (description, required) {
                     (Some(text), true) => Some(format!("{text} Required, here or in `--data`.")),
@@ -1598,7 +1598,7 @@ fn link_detail_operations(operations: &mut [Operation]) {
             }
             Some(DetailOperation {
                 command: command.clone(),
-                parameter: name.replace('_', "-"),
+                parameter: cli_name(name),
             })
         });
     }
@@ -1701,7 +1701,7 @@ fn parse_parameter(val: &Value) -> Option<Parameter> {
         .map(|values| values.iter().filter_map(scalar_to_string).collect())
         .unwrap_or_default();
 
-    let arg_name = name.replace('_', "-");
+    let arg_name = cli_name(&name);
 
     Some(Parameter {
         name,
@@ -1726,6 +1726,21 @@ pub fn resolve_ref<'a>(spec: &'a Value, ref_str: &str) -> Option<&'a Value> {
         current = current.get(part)?;
     }
     Some(current)
+}
+
+/// camelCase parameter names that shipped before [`cli_name`] kebab-cased
+/// them. Renaming one now would change its name in `--schema`, which is a
+/// breaking change.
+const RELEASED_CAMEL_CASE_NAMES: &[&str] = &["highRes"];
+
+/// What a spec parameter is called on the command line: kebab-case, so
+/// `style_id` is `<style-id>` and `uploadId` is `<upload-id>`. The request
+/// still uses the spec's name.
+fn cli_name(name: &str) -> String {
+    if RELEASED_CAMEL_CASE_NAMES.contains(&name) {
+        return name.to_string();
+    }
+    camel_to_kebab(&name.replace('_', "-"))
 }
 
 pub fn camel_to_kebab(s: &str) -> String {
@@ -2695,6 +2710,30 @@ paths:
         // (`op.command_name()`, the `command_path == …` matches above and
         // in `main.rs`'s dispatch).
         assert_eq!(route.command(), "directions");
+    }
+
+    /// Argument names show in `--help` and `--schema`, so one that slips in
+    /// camelCase can't be renamed after a release.
+    #[test]
+    fn generated_argument_names_are_kebab_case() {
+        assert_eq!(cli_name("style_id"), "style-id");
+        assert_eq!(cli_name("uploadId"), "upload-id");
+        assert_eq!(cli_name("highRes"), "highRes");
+
+        for service in effective_services().expect("the bundled specs parse") {
+            for op in &service.operations {
+                let params = op.path_params.iter().chain(&op.query_params);
+                for param in params.chain(&op.body_fields) {
+                    let name = param.arg_name.as_str();
+                    assert!(
+                        RELEASED_CAMEL_CASE_NAMES.contains(&name)
+                            || !name.contains(|c: char| c.is_ascii_uppercase() || c == '_'),
+                        "`{}` takes `{name}`, which is not kebab-case",
+                        op.command()
+                    );
+                }
+            }
+        }
     }
 
     /// A non-flattened operation's `command()` is unaffected — this is the

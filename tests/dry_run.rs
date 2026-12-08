@@ -230,6 +230,71 @@ fn datasources_create_sends_its_body_fields_through_data() {
     );
 }
 
+#[test]
+fn datasources_set_branch_puts_the_version_on_the_branch() {
+    let config = config_dir("datasources-set-branch");
+    let out = run(
+        &config,
+        &[
+            "-o",
+            "json",
+            "--username",
+            "zz-clitest",
+            "--token",
+            "sk.a-test-token",
+            "datasources",
+            "set-branch",
+            "zz-clitest-datasource",
+            "staging",
+            "--data",
+            r#"{"version":"6055659217625658335"}"#,
+            "--dry-run",
+        ],
+    );
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let plan = json(&stdout(&out));
+    assert_eq!(plan["method"], "PUT");
+    assert_eq!(
+        plan["url"],
+        "https://api.mapbox.com/db/v1/datasources/zz-clitest/zz-clitest-datasource/branches/staging"
+    );
+    assert_eq!(
+        plan["body"]["json"],
+        serde_json::json!({"version": "6055659217625658335"})
+    );
+}
+
+#[test]
+fn datasources_delete_branch_describes_the_delete() {
+    let config = config_dir("datasources-delete-branch");
+    let out = run(
+        &config,
+        &[
+            "-o",
+            "json",
+            "--username",
+            "zz-clitest",
+            "--token",
+            "sk.a-test-token",
+            "datasources",
+            "delete-branch",
+            "zz-clitest-datasource",
+            "staging",
+            "--dry-run",
+        ],
+    );
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let plan = json(&stdout(&out));
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(plan["method"], "DELETE");
+    assert_eq!(
+        plan["url"],
+        "https://api.mapbox.com/db/v1/datasources/zz-clitest/zz-clitest-datasource/branches/staging"
+    );
+}
+
 /// A negative `--lon` is the case a flag parser gets wrong.
 #[test]
 fn field_flags_build_the_body_over_data() {

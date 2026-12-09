@@ -113,6 +113,17 @@ pub struct RunFlags {
     pub referer: Option<&'static str>,
 }
 
+/// `If-Match` carries an entity tag, which HTTP writes in double quotes. A
+/// bare value gets them, so `tilesets publish --quote` takes the id as
+/// `tilesets quote-publish` prints it.
+fn header_value(name: &str, value: &str) -> String {
+    if name.eq_ignore_ascii_case("if-match") && !value.starts_with('"') {
+        format!("\"{value}\"")
+    } else {
+        value.to_string()
+    }
+}
+
 /// Runs one generated command — the request it would make, either sent or
 /// described under `--dry-run`.
 ///
@@ -192,6 +203,16 @@ fn dispatch(
 
     query.extend(extra_query_from_env());
 
+    let headers: Vec<(String, String)> = op
+        .header_params
+        .iter()
+        .filter_map(|param| {
+            matches
+                .get_one::<String>(&param.arg_name)
+                .map(|value| (param.name.clone(), header_value(&param.name, value)))
+        })
+        .collect();
+
     // `--data`/`--file` are declared per-operation, so either may not exist
     // on this command at all — `get_one` would panic on an unregistered
     // argument, hence `try_get_one`. Resolved here, before `--dry-run` or
@@ -240,7 +261,15 @@ fn dispatch(
             );
         }
         let sent_with = token.is_some().then_some(referer);
-        return describe_request(op, mode, &url, &query, body_source.as_ref(), sent_with);
+        return describe_request(
+            op,
+            mode,
+            &url,
+            &query,
+            &headers,
+            body_source.as_ref(),
+            sent_with,
+        );
     }
 
     // Placed after the dry-run branch deliberately: a dry run sends
@@ -258,6 +287,9 @@ fn dispatch(
         eprintln!("[debug] {} {}", op.method, redacted_url(&url, &query));
         if let Some(referer) = referer {
             eprintln!("[debug] Referer: {referer}");
+        }
+        for (name, value) in &headers {
+            eprintln!("[debug] {name}: {value}");
         }
     }
 
@@ -290,6 +322,9 @@ fn dispatch(
 
     if let Some(referer) = referer {
         req = req.header(reqwest::header::REFERER, referer);
+    }
+    for (name, value) in &headers {
+        req = req.header(name.as_str(), value.as_str());
     }
     if let Some(source) = body_source {
         req = attach_body(req, source)?;
@@ -386,7 +421,7 @@ fn dispatch(
                     None => output::emit_value(
                         mode,
                         &json,
-                        detail_hint(op).as_deref(),
+                        detail_hint(op, matches).as_deref(),
                         Some(&op.service),
                         next_page.as_ref().map(NextPage::tip).as_deref(),
                     )?,
@@ -706,6 +741,7 @@ fn describe_request(
     mode: Mode,
     url: &str,
     query: &[(String, String)],
+    headers: &[(String, String)],
     body: Option<&BodySource<'_>>,
     sent_with: Option<Option<&str>>,
 ) -> Result<()> {
@@ -726,6 +762,9 @@ fn describe_request(
         "Dry run — nothing was sent.\n{method} {}",
         redacted_url(url, query)
     );
+    for (name, value) in headers {
+        text.push_str(&format!("\n{name}: {value}"));
+    }
     if let Some(referer) = token {
         text.push_str(&match referer {
             Some(referer) => format!("\nToken: the CLI's own, sent with Referer {referer}"),
@@ -762,6 +801,15 @@ fn describe_request(
     });
     if let Some(referer) = token {
         json["token"] = serde_json::json!(if referer.is_some() { "cli" } else { "user" });
+    }
+    // Only when there are any, so a command without header parameters
+    // describes the same JSON as before they were supported.
+    if !headers.is_empty() {
+        json["headers"] = headers
+            .iter()
+            .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
     }
     output::emit(mode, &text, json)
 }
@@ -1570,9 +1618,15 @@ fn with_schema_action(err: anyhow::Error, op: &Operation) -> anyhow::Error {
 /// name a command that exists. `accounts list-tokens` gets nothing, since
 /// the Tokens API has no way to fetch one token by id — inventing a
 /// plausible-looking suggestion here would be worse than staying quiet.
-fn detail_hint(op: &Operation) -> Option<String> {
+///
+/// The detail path extends this one, so this listing's own arguments lead:
+/// `tilesets list-jobs trees` points at `tilesets get-job trees <job-id>`.
+fn detail_hint(op: &Operation, matches: &ArgMatches) -> Option<String> {
     let detail = op.detail.as_ref()?;
-    Some(format!("mapbox {} <{}>", detail.command, detail.parameter))
+    let mut words = vec![format!("mapbox {}", detail.command)];
+    words.extend(remedy::path_arguments(op, &op.path_template, matches)?);
+    words.push(format!("<{}>", detail.parameter));
+    Some(words.join(" "))
 }
 
 /// Content types whose bytes must reach stdout untouched.
@@ -2999,5 +3053,148 @@ mod tests {
         let mut op = places_operation();
         op.service = "search".to_string();
         assert!(no_place_resolved(&op, &serde_json::json!({"results": []})).is_ok());
+    }
+
+    /// A listing nested under another id hands that id on: `list-jobs trees`
+    /// points at `get-job trees <job-id>`. Without it the job id would be
+    /// taken for the tileset's.
+    #[test]
+    fn a_nested_listing_s_hint_keeps_its_own_arguments() {
+        let spec = r#"
+openapi: 3.0.0
+info: {title: Test, version: "1"}
+servers: [{url: "https://example.com"}]
+paths:
+  /things/{id}/jobs:
+    get:
+      operationId: listJobs
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses: {"200": {description: ok}}
+  /things/{id}/jobs/{job_id}:
+    get:
+      operationId: getJob
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: job_id, in: path, required: true, schema: {type: string}}
+      responses: {"200": {description: ok}}
+"#;
+        let svc = crate::spec::parse_spec("test", spec).expect("the spec parses");
+        let list = svc
+            .operations
+            .iter()
+            .find(|op| op.command_name() == "list-jobs")
+            .expect("list-jobs");
+        let root = crate::build_app(std::slice::from_ref(&svc))
+            .try_get_matches_from(["mapbox", "test", "list-jobs", "a b"])
+            .expect("the arguments parse");
+        let (_, service) = root.subcommand().expect("the service");
+        let (_, matches) = service.subcommand().expect("the operation");
+
+        assert_eq!(
+            super::detail_hint(list, matches).as_deref(),
+            Some("mapbox test get-job 'a b' <job-id>")
+        );
+    }
+
+    #[test]
+    fn an_entity_tag_is_quoted_only_when_it_is_bare() {
+        assert_eq!(super::header_value("If-Match", "abc"), "\"abc\"");
+        assert_eq!(super::header_value("if-match", "\"abc\""), "\"abc\"");
+        assert_eq!(super::header_value("X-Other", "abc"), "abc");
+    }
+
+    /// An `in: header` parameter goes out as a header under its spec name,
+    /// not as a query parameter. No bundled spec had one before Tilesets
+    /// API v2's `If-Match`, so the spec here is the test's own.
+    #[test]
+    fn a_header_parameter_is_sent_as_a_header() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let addr = listener.local_addr().expect("the bound address");
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("a connection");
+            let mut reader = BufReader::new(stream);
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("a request line");
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                head.push_str(&line);
+            }
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .expect("the response");
+            head
+        });
+
+        let spec = format!(
+            r#"
+openapi: 3.0.0
+info: {{title: Test, version: "1"}}
+servers: [{{url: "http://{addr}"}}]
+paths:
+  /things/{{id}}:
+    post:
+      operationId: publishThing
+      parameters:
+        - {{name: id, in: path, required: true, schema: {{type: string}}}}
+        - {{name: If-Match, in: header, schema: {{type: string}}}}
+      responses: {{"200": {{description: ok}}}}
+"#
+        );
+        let svc = crate::spec::parse_spec("test", &spec).expect("the spec parses");
+        let op = &svc.operations[0];
+        assert_eq!(op.header_params.len(), 1);
+        assert!(op.query_params.is_empty());
+
+        let root = crate::build_app(std::slice::from_ref(&svc))
+            .try_get_matches_from([
+                "mapbox",
+                "test",
+                "publish-thing",
+                "a",
+                "--if-match",
+                "\"q\"",
+            ])
+            .expect("the arguments parse");
+        let (_, service) = root.subcommand().expect("the service");
+        let (_, matches) = service.subcommand().expect("the operation");
+        let flags = super::RunFlags {
+            debug: false,
+            assume_yes: true,
+            dry_run: false,
+            timeout: None,
+            referer: None,
+        };
+        super::execute(
+            op,
+            matches,
+            Some("tk.x"),
+            None,
+            flags,
+            crate::output::Mode::Text,
+        )
+        .expect("the server answers 200");
+
+        let head = server.join().expect("the server thread");
+        let request_line = head.lines().next().expect("a request line");
+        assert!(
+            request_line.starts_with("POST /things/a?access_token="),
+            "{request_line}"
+        );
+        assert!(
+            !request_line.to_ascii_lowercase().contains("if-match"),
+            "the header went into the query string: {request_line}"
+        );
+        assert!(
+            head.lines()
+                .any(|line| line.eq_ignore_ascii_case("if-match: \"q\"")),
+            "no If-Match header in:\n{head}"
+        );
     }
 }

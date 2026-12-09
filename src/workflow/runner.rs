@@ -781,6 +781,7 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "auth profiles",
     "config get",
     "config list",
+    "datasources validate-geojson",
     "history list",
     "history show",
 ];

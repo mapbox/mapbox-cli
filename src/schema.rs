@@ -170,9 +170,13 @@ pub(crate) struct Argument {
     pub(crate) description: Option<String>,
     #[serde(skip_serializing_if = "is_false")]
     pub(crate) repeatable: bool,
-    /// Where the value ends up in the request: `path`, `query` or `body`.
+    /// Where the value ends up in the request: `path`, `query`, `header` or
+    /// `body`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) location: Option<&'static str>,
+    /// The header's name, for an argument sent in a header.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) header: Option<String>,
     /// `global` for an argument this command needs but does not declare —
     /// it is one of `global_options`, listed here because the request cannot
     /// be built without it.
@@ -234,6 +238,7 @@ impl Argument {
             description: None,
             repeatable: false,
             location: None,
+            header: None,
             source: None,
             content_type: None,
             multipart_field: None,
@@ -425,6 +430,16 @@ fn commands(app: &Command, specs: &[ServiceSpec], path: &[String]) -> Vec<Comman
                 out.push(api_command(app, svc, op));
             }
         }
+        // Hand-written, in an API group rather than a group of its own.
+        if svc.name == crate::validate_geojson::GROUP
+            && (wanted_path.is_empty() || wanted_path == [crate::validate_geojson::COMMAND])
+        {
+            out.extend(builtin_command_in(
+                app,
+                &svc.name,
+                crate::validate_geojson::COMMAND,
+            ));
+        }
     }
 
     // Hand-written, under a generated group: the one subcommand by name, so
@@ -561,7 +576,16 @@ fn api_command(app: &Command, svc: &ServiceSpec, op: &Operation) -> CommandEntry
 
     arguments.extend(username_argument(op));
 
-    arguments.extend(op.query_params.iter().map(|param| {
+    let flags = op
+        .query_params
+        .iter()
+        .map(|param| (param, "query", None))
+        .chain(
+            op.header_params
+                .iter()
+                .map(|param| (param, "header", Some(param.name.clone()))),
+        );
+    arguments.extend(flags.map(|(param, location, header)| {
         let kind = if param.is_boolean {
             ArgKind::Flag
         } else {
@@ -570,7 +594,8 @@ fn api_command(app: &Command, svc: &ServiceSpec, op: &Operation) -> CommandEntry
         Argument {
             flag: Some(format!("--{}", param.arg_name)),
             required: param.required,
-            location: Some("query"),
+            location: Some(location),
+            header,
             accepts_false: param.is_boolean,
             ..parameter(param, kind)
         }
@@ -867,23 +892,33 @@ fn builtin_commands(app: &Command, group: &str, wanted: Option<&str>) -> Vec<Com
     parent
         .get_subcommands()
         .filter(|cmd| wanted.is_none_or(|w| w == cmd.get_name()))
-        .map(|cmd| CommandEntry {
-            command: format!("mapbox {group} {}", cmd.get_name()),
-            service: group.to_string(),
-            name: cmd.get_name().to_string(),
-            kind: Kind::Builtin,
-            summary: about(cmd),
-            description: long_about(cmd),
-            deprecated: crate::deprecation::find(&crate::deprecation::path(group, cmd.get_name()))
-                .is_some(),
-            request: None,
-            detail_command: None,
-            forwards_to: None,
-            note: None,
-            aliases: vec![],
-            arguments: own_arguments(cmd),
-        })
+        .map(|cmd| builtin_entry(group, cmd))
         .collect()
+}
+
+/// One hand-written command in a group whose other commands are API ones.
+fn builtin_command_in(app: &Command, group: &str, name: &str) -> Option<CommandEntry> {
+    let cmd = app.find_subcommand(group)?.find_subcommand(name)?;
+    Some(builtin_entry(group, cmd))
+}
+
+fn builtin_entry(group: &str, cmd: &Command) -> CommandEntry {
+    CommandEntry {
+        command: format!("mapbox {group} {}", cmd.get_name()),
+        service: group.to_string(),
+        name: cmd.get_name().to_string(),
+        kind: Kind::Builtin,
+        summary: about(cmd),
+        description: long_about(cmd),
+        deprecated: crate::deprecation::find(&crate::deprecation::path(group, cmd.get_name()))
+            .is_some(),
+        request: None,
+        detail_command: None,
+        forwards_to: None,
+        note: None,
+        aliases: vec![],
+        arguments: own_arguments(cmd),
+    }
 }
 
 /// What a hand-written command declares for itself — the globals belong to

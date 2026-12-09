@@ -68,6 +68,7 @@ mod telemetry_sink;
 mod tilesets_cli;
 mod uninstall;
 mod update_check;
+mod validate_geojson;
 mod workflow;
 
 use output::{CliError, Mode};
@@ -117,6 +118,38 @@ fn hyphen_leading_value_parser() -> impl clap::builder::TypedValueParser<Value =
             Ok(raw)
         }
     })
+}
+
+/// Refuses a value no header can carry, such as one with a line break, so it
+/// fails as a usage error rather than as a network error after `--dry-run`
+/// showed it being sent. An empty value is refused too: it is usually an
+/// unset variable (`--quote "$Q"`), which the API would only reject later.
+#[derive(Clone)]
+struct HeaderValueParser;
+
+impl TypedValueParser for HeaderValueParser {
+    type Value = String;
+
+    fn parse_ref(
+        &self,
+        cmd: &Command,
+        arg: Option<&Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<String, clap::Error> {
+        let raw = StringValueParser::new().parse_ref(cmd, arg, value)?;
+        let problem = if raw.is_empty() {
+            "a header value cannot be empty"
+        } else if reqwest::header::HeaderValue::from_str(&raw).is_err() {
+            "a header value can only contain printable ASCII characters"
+        } else {
+            return Ok(raw);
+        };
+        // Escaped, not echoed: a raw `\r` sends the cursor back to the start
+        // of the line, and the rest of the message overwrites the error.
+        let flag = arg.map(ToString::to_string).unwrap_or_default();
+        let message = format!("invalid value {raw:?} for '{flag}': {problem}\n");
+        Err(clap::Error::raw(ErrorKind::InvalidValue, message).with_cmd(cmd))
+    }
 }
 
 /// A bare `--foo`, or exactly one ASCII letter after a single `-` — the only
@@ -250,7 +283,7 @@ fn takes_hyphen_leading_value(param: &spec::Parameter) -> bool {
 
 /// The flag for a spec's query parameter. Shared with `datasources upload`,
 /// whose flags are its upload-start operation's query parameters.
-fn query_param_arg(param: &spec::Parameter) -> Arg {
+fn param_flag(param: &spec::Parameter, in_header: bool) -> Arg {
     if param.is_boolean {
         // Present means `true`, as before, and `--flag=false` sends
         // `false`: several of these default to true at the API
@@ -283,6 +316,8 @@ fn query_param_arg(param: &spec::Parameter) -> Arg {
             arg = arg.value_parser(numeric_parser(kind));
         } else if HYPHEN_LEADING_VALUE_PARAMS.contains(&param.name.as_str()) {
             arg = arg.value_parser(hyphen_leading_value_parser());
+        } else if in_header {
+            arg = arg.value_parser(HeaderValueParser);
         }
 
         arg
@@ -353,8 +388,13 @@ fn build_operation_command(op: &spec::Operation) -> Command {
         cmd = cmd.arg(arg);
     }
 
-    for param in &op.query_params {
-        cmd = cmd.arg(query_param_arg(param));
+    let flags = op
+        .query_params
+        .iter()
+        .map(|param| (param, false))
+        .chain(op.header_params.iter().map(|param| (param, true)));
+    for (param, in_header) in flags {
+        cmd = cmd.arg(param_flag(param, in_header));
     }
 
     if let Some(body) = &op.body {
@@ -566,7 +606,14 @@ fn build_service_command(svc: &ServiceSpec) -> Command {
         cmd = cmd.long_about(with_docs_link(markdown::render(desc), &svc.name));
     }
 
-    attach_operations(cmd, &svc.name, &exposed, 0)
+    let cmd = attach_operations(cmd, &svc.name, &exposed, 0);
+    // Hand-written and local, but it belongs with the commands whose uploads
+    // it checks.
+    if svc.name == validate_geojson::GROUP {
+        cmd.subcommand(validate_geojson::command())
+    } else {
+        cmd
+    }
 }
 
 fn build_app(specs: &[ServiceSpec]) -> Command {
@@ -1417,16 +1464,23 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
     // `--id` is global so that every API command takes it, but only the
     // executor reads it. Anywhere else it was ignored, and `history show
     // --id x` printed the newest run as if it were `x`.
-    if matches.get_one::<String>(output::FILTER_ARG).is_some()
-        && !matches
-            .subcommand_name()
-            .is_some_and(|name| specs.iter().any(|svc| svc.name == name))
-    {
+    let api_command = matches
+        .subcommand_name()
+        .is_some_and(|name| specs.iter().any(|svc| svc.name == name))
+        // `datasources validate-geojson` is under an API group but is not an operation.
+        && validate_geojson_matches(matches).is_none();
+    if matches.get_one::<String>(output::FILTER_ARG).is_some() && !api_command {
         return Err(CliError::new(
             "usage",
             "`--id` only applies to an API command that returns a list.",
         )
         .into());
+    }
+
+    // Ahead of the generic service arm, which would look for an operation by
+    // this name. It reads a file and makes no request, so it needs no token.
+    if let Some(own) = validate_geojson_matches(matches) {
+        return validate_geojson::run(own, mode);
     }
 
     match matches.subcommand() {
@@ -1844,6 +1898,13 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
     }
 
     Ok(())
+}
+
+/// `datasources validate-geojson`'s own matches, when that is the command.
+fn validate_geojson_matches(matches: &ArgMatches) -> Option<&ArgMatches> {
+    matches
+        .subcommand_matches(validate_geojson::GROUP)?
+        .subcommand_matches(validate_geojson::COMMAND)
 }
 
 /// How [`try_cli_token`] ended.
@@ -2756,7 +2817,7 @@ mod tests {
                 if !op.is_mutating() {
                     continue;
                 }
-                for param in op.path_params.iter().chain(&op.query_params) {
+                for param in op.path_params.iter().chain(op.flag_params()) {
                     assert_ne!(
                         param.arg_name,
                         executor::DRY_RUN_ARG,
@@ -2829,7 +2890,7 @@ mod tests {
                 for param in op
                     .path_params
                     .iter()
-                    .chain(&op.query_params)
+                    .chain(op.flag_params())
                     .filter(|p| !p.is_boolean && !p.enum_values.is_empty())
                 {
                     let arg = op_cmd

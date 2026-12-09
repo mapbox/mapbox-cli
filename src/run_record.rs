@@ -560,7 +560,7 @@ fn numeric_args(specs: &[ServiceSpec], path: &[String]) -> Vec<String> {
         .filter(|spec| &spec.name == service)
         .flat_map(|spec| &spec.operations)
         .filter(|op| op.command_path == rest)
-        .flat_map(|op| op.path_params.iter().chain(&op.query_params))
+        .flat_map(|op| op.path_params.iter().chain(op.flag_params()))
         .filter(|param| param.numeric.is_some())
         .map(|param| param.arg_name.clone())
         .collect()

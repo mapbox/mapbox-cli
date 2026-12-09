@@ -907,8 +907,10 @@ fn describe(arg: &Argument) -> String {
             });
         }
     }
-    if let Some(location) = arg.location {
-        parts.push(format!("Sent in the request {location}."));
+    match (&arg.header, arg.location) {
+        (Some(name), _) => parts.push(format!("Sent as the `{name}` header.")),
+        (None, Some(location)) => parts.push(format!("Sent in the request {location}.")),
+        (None, None) => {}
     }
     if let Some(content_type) = &arg.content_type {
         parts.push(format!("Sent as `{content_type}`."));
@@ -1053,6 +1055,7 @@ fn clone_argument(arg: &Argument) -> Argument {
         description: arg.description.clone(),
         repeatable: arg.repeatable,
         location: arg.location,
+        header: arg.header.clone(),
         source: arg.source,
         content_type: arg.content_type.clone(),
         multipart_field: arg.multipart_field.clone(),
@@ -2205,6 +2208,22 @@ mod tests {
             1,
             "{}",
             describe(sprite)
+        );
+
+        // A header argument names its header, and nothing in the URL.
+        let quote = schema
+            .commands
+            .iter()
+            .find(|entry| entry.command == "mapbox tilesets publish")
+            .expect("tilesets publish is a command")
+            .arguments
+            .iter()
+            .find(|arg| arg.flag.as_deref() == Some("--quote"))
+            .expect("it takes --quote");
+        let described = describe(quote);
+        assert!(
+            described.contains("Sent as the `If-Match` header.") && !described.contains("URL"),
+            "{described}"
         );
     }
 

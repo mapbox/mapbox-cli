@@ -130,7 +130,7 @@ pub fn command(svc: &ServiceSpec) -> Option<Command> {
         .arg(executor::dry_run_arg(DRY_RUN_HELP));
 
     for param in steps.flag_params() {
-        cmd = cmd.arg(crate::query_param_arg(param));
+        cmd = cmd.arg(crate::param_flag(param, false));
     }
     Some(cmd)
 }

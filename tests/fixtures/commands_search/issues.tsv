@@ -29,19 +29,19 @@ manage your fontstacks	mapbox fonts list	human	https://docs.mapbox.com/help/dive
 custom font appears in preview but not in published style	mapbox fonts list|mapbox fonts upload	symptom	https://github.com/mapbox/mapbox-gl-js/issues/13577
 no geojson features processed make sure line delimited	mapbox tilesets-cli	symptom	https://github.com/mapbox/tilesets-cli/issues/155
 how do i deal with a tileset bigger than 50 gb	mapbox tilesets-cli	human	https://github.com/mapbox/tilesets-cli/issues/164
-cant re-publish a tileset after adding new sources	mapbox tilesets-cli	symptom	https://github.com/mapbox/tilesets-cli/issues/162
+cant re-publish a tileset after adding new sources	mapbox tilesets-cli|mapbox tilesets publish	symptom	https://github.com/mapbox/tilesets-cli/issues/162
 delete a tileset source	mapbox tilesets-cli	human	https://github.com/mapbox/tilesets-cli/issues/171
 list only shows the last 100 tilesets	mapbox tilesets-cli	symptom	https://github.com/mapbox/tilesets-cli/issues/135
 estimate area returns 0 km2	mapbox tilesets-cli	symptom	https://github.com/mapbox/tilesets-cli/issues/161
 upload large source files to mapbox tiling service	mapbox tilesets-cli	human	https://docs.mapbox.com/help/troubleshooting/upload-large-source-files-mts
 keep a tileset updated with incremental updates	mapbox tilesets-cli	human	https://docs.mapbox.com/help/tutorials/mts-incremental-updates
 cluster point data with the tiling service	mapbox tilesets-cli	human	https://docs.mapbox.com/help/tutorials/cluster-point-data-with-mts
-view the recipe of a tileset	mapbox tilesets-cli	human	https://github.com/mapbox/tilesets-cli/issues/126
-status of an unpublished tileset	mapbox tilesets-cli	human	https://github.com/mapbox/tilesets-cli/issues/127
+view the recipe of a tileset	mapbox tilesets-cli|mapbox tilesets get-recipe	human	https://github.com/mapbox/tilesets-cli/issues/126
+status of an unpublished tileset	mapbox tilesets-cli|mapbox tilesets get	human	https://github.com/mapbox/tilesets-cli/issues/127
 adjust the zoom extent of my tileset	mapbox tilesets-cli	human	https://docs.mapbox.com/help/troubleshooting/adjust-tileset-zoom-extent
 csv file errors on upload	mapbox tilesets-cli	symptom	https://docs.mapbox.com/help/troubleshooting/csv-upload-errors
 how to remove an incomplete upload	mapbox tilesets-cli	human	https://github.com/mapbox/mapbox-cli-py/issues/90
-retreiving tilesets	mapbox tilesets-cli|mapbox tilesets get-mvt	symptom	https://github.com/mapbox/mapbox-cli-py/issues/130
+retreiving tilesets	mapbox tilesets-cli|mapbox tilesets get-mvt|mapbox tilesets get|mapbox tilesets list	symptom	https://github.com/mapbox/mapbox-cli-py/issues/130
 upload data to mapbox	mapbox tilesets-cli	human	https://docs.mapbox.com/help/troubleshooting/uploads
 feature ids in tilequery response	mapbox tilesets query	human	https://github.com/mapbox/mapbox-sdk-js/issues/265
 point in polygon query	mapbox tilesets query	human	https://docs.mapbox.com/help/tutorials/point-in-polygon-query-with-mapbox-boundaries

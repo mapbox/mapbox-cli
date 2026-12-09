@@ -25,6 +25,9 @@ pub struct Operation {
     pub path_template: String,
     pub path_params: Vec<Parameter>,
     pub query_params: Vec<Parameter>,
+    /// `in: header` parameters, sent as request headers under their spec
+    /// name. Flags like the query parameters; see [`Self::flag_params`].
+    pub header_params: Vec<Parameter>,
     /// What the spec says this operation's request body may carry, if it
     /// takes one at all.
     pub body: Option<RequestBody>,
@@ -236,6 +239,9 @@ const ARG_NAME_OVERRIDES: &[(&str, &str, &str)] = &[
     ("isochrone", "profile", "routing-profile"),
     ("map-match", "profile", "routing-profile"),
     ("matrix", "profile", "routing-profile"),
+    // Not a collision: the value is the id `tilesets quote-publish` returns,
+    // and `If-Match` is only how HTTP carries it.
+    ("tilesets-v2", "If-Match", "quote"),
 ];
 
 /// The `arg_name` a parameter should present as, when its spec name collides
@@ -628,6 +634,12 @@ impl Operation {
         }
     }
 
+    /// The parameters typed as `--flags`: the query parameters, then the
+    /// header ones. Only where the value is sent differs.
+    pub fn flag_params(&self) -> impl Iterator<Item = &Parameter> {
+        self.query_params.iter().chain(&self.header_params)
+    }
+
     /// Whether this is a service's own health check, rather than something
     /// a person or an agent would actually want to call.
     ///
@@ -818,6 +830,13 @@ pub const MAPBOX_SPEC_ENTRIES: &[SpecEntry] = &[
         name: "geocoder",
         yaml: include_str!("../openapi/api-geocoder/geocoding-v6.production.yaml"),
     },
+    // Before `maps`, whose one operation is the first of the tile commands
+    // also filed under `tilesets`: a group's commands list in the order their
+    // files come here, so the tileset commands come first as one block.
+    SpecEntry {
+        name: "tilesets-v2",
+        yaml: include_str!("../openapi/api-tilesets/tilesets.production.v2.yaml"),
+    },
     SpecEntry {
         name: "maps",
         yaml: include_str!("../openapi/api-rastertiles/rastertiles.production.v1.yaml"),
@@ -959,8 +978,9 @@ fn assert_no_duplicate_name(entries: &[SpecEntry], table: &str) {
 ///
 /// [`CLI_COMMAND_EXTENSION`] builds these services out of operations that
 /// actually live in other files — `sprites` from five operations in
-/// `styles.yaml`, `tilesets` from one operation each in `rastertiles.yaml`,
-/// `rasterarrays.yaml`, `tilequery.yaml` and `vectortiles.yaml` (#116),
+/// `styles.yaml`, `tilesets` from Tilesets API v2's file plus one operation
+/// each in `rastertiles.yaml`, `rasterarrays.yaml`, `tilequery.yaml` and
+/// `vectortiles.yaml` (#116),
 /// `static` from one operation each in `static-images.yaml` and
 /// `static-tiles.yaml`. None of those files' `info.title` describes the
 /// merged service, so this table is hand-written to fill that gap. A
@@ -973,8 +993,9 @@ const MERGED_SERVICES: &[(&str, &str, &str)] = &[
     ),
     (
         "tilesets",
-        "Tiles API",
-        "Raster and vector tiles, by tileset id.",
+        "Tilesets API v2 and Tiles API",
+        "Create, edit and publish tilesets on Tilesets API v2, and fetch their raster and \
+         vector tiles by tileset id.",
     ),
     (
         "static",
@@ -1165,10 +1186,10 @@ pub fn parse_spec(service_name: &str, yaml: &str) -> Result<ServiceSpec> {
             op_params.extend(collect_parameters(op, "parameters", &doc));
 
             let mut seen = std::collections::HashSet::new();
-            op_params.retain(|p| seen.insert(p.name.clone()));
+            op_params.retain(|(p, _)| seen.insert(p.name.clone()));
 
             // Skip access_token params (handled globally)
-            op_params.retain(|p| {
+            op_params.retain(|(p, _)| {
                 !matches!(
                     p.name.to_lowercase().as_str(),
                     "access_token" | "accesstoken"
@@ -1177,18 +1198,26 @@ pub fn parse_spec(service_name: &str, yaml: &str) -> Result<ServiceSpec> {
 
             let mut path_params = vec![];
             let mut query_params = vec![];
+            let mut header_params = vec![];
 
-            for mut p in op_params {
+            for (mut p, in_header) in op_params {
                 // Auto-filled from the global `--username`; see
                 // ACCOUNT_PLACEHOLDERS.
                 if ACCOUNT_PLACEHOLDERS.contains(&p.name.as_str()) {
                     continue;
+                }
+                // Header names are case-insensitive and usually capitalized
+                // (`If-Match`); a flag is lowercase.
+                if in_header {
+                    p.arg_name = p.arg_name.to_ascii_lowercase();
                 }
                 if let Some(arg_name) = arg_name_override(service_name, &p.name) {
                     p.arg_name = arg_name.to_string();
                 }
                 if path_str.contains(&format!("{{{}}}", p.name)) {
                     path_params.push(p);
+                } else if in_header {
+                    header_params.push(p);
                 } else {
                     query_params.push(p);
                 }
@@ -1267,6 +1296,7 @@ pub fn parse_spec(service_name: &str, yaml: &str) -> Result<ServiceSpec> {
                 path_template: path_str.to_string(),
                 path_params,
                 query_params,
+                header_params,
                 body,
                 body_fields,
                 variadic_body_array,
@@ -1537,7 +1567,8 @@ fn is_binary_schema(schema: &Value) -> bool {
     binary(schema) || binary(&schema["items"])
 }
 
-fn collect_parameters(node: &Value, key: &str, full_spec: &Value) -> Vec<Parameter> {
+/// Each parameter, and whether it is `in: header`.
+fn collect_parameters(node: &Value, key: &str, full_spec: &Value) -> Vec<(Parameter, bool)> {
     let params_val = &node[key];
     let seq = match params_val.as_sequence() {
         Some(s) => s,
@@ -1546,7 +1577,7 @@ fn collect_parameters(node: &Value, key: &str, full_spec: &Value) -> Vec<Paramet
 
     let mut result = vec![];
     for item in seq {
-        let resolved = if let Some(ref_str) = item["$ref"].as_str() {
+        let mut resolved = if let Some(ref_str) = item["$ref"].as_str() {
             match resolve_ref(full_spec, ref_str) {
                 Some(v) => v.clone(),
                 None => continue,
@@ -1554,9 +1585,17 @@ fn collect_parameters(node: &Value, key: &str, full_spec: &Value) -> Vec<Paramet
         } else {
             item.clone()
         };
+        // The schema can be a `$ref` too (Tilesets API v2's `visibility` →
+        // `Visibility`), and its `type` and `enum` are in the target.
+        if let Some(target) = resolved["schema"]["$ref"]
+            .as_str()
+            .and_then(|ref_str| resolve_ref(full_spec, ref_str))
+        {
+            resolved["schema"] = target.clone();
+        }
 
         if let Some(param) = parse_parameter(&resolved) {
-            result.push(param);
+            result.push((param, resolved["in"].as_str() == Some("header")));
         }
     }
     result
@@ -1980,6 +2019,31 @@ paths:
             "the detail side has to be a command, or the assertion below              would hold for the wrong reason"
         );
         assert!(operation(&svc, "get-font-file").listing.is_none());
+    }
+
+    #[test]
+    fn a_parameter_schema_given_by_reference_keeps_its_enum() {
+        let spec = r#"
+openapi: 3.0.0
+info: {title: Test, version: "1"}
+servers: [{url: "https://example.com"}]
+paths:
+  /things:
+    get:
+      operationId: listThings
+      parameters:
+        - {name: visibility, in: query, schema: {$ref: '#/components/schemas/Visibility'}}
+        - {name: limit, in: query, schema: {$ref: '#/components/schemas/Limit'}}
+      responses: {"200": {description: ok}}
+components:
+  schemas:
+    Visibility: {type: string, enum: [public, private]}
+    Limit: {type: integer}
+"#;
+        let svc = parse_spec("test", spec).expect("the spec parses");
+        let params = &svc.operations[0].query_params;
+        assert_eq!(params[0].enum_values, ["public", "private"]);
+        assert!(matches!(params[1].numeric, Some(Numeric::Integer)));
     }
 
     /// `/tokens/v2` extended by `{username}` is another listing, not a way to

@@ -22,6 +22,11 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- The `mapbox · v<version>` banner is no longer printed when stdout is
+  captured or redirected, as in `id=$(mapbox …)` or `mapbox … > file`,
+  only when both stdout and stderr are a terminal. It is on stderr, so
+  scripts are unaffected; a sequence of captured runs no longer leaves a
+  row of empty banners on the screen.
 - `tilesets quote-publish`, `tilesets publish`, `tilesets get-job`,
   `datasources upload` and `datasources upload-status` take `--wait`,
   `--no-wait` and `--wait-timeout` to wait for the server to finish.

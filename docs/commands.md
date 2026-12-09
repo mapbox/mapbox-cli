@@ -66,7 +66,8 @@ nests, and is typed `mapbox styles draft get`.
 [datasources.get-version](#mapbox-datasources-get-version) ·
 [datasources.set-branch](#mapbox-datasources-set-branch) ·
 [datasources.delete-branch](#mapbox-datasources-delete-branch) ·
-[datasources.upload-status](#mapbox-datasources-upload-status)
+[datasources.upload-status](#mapbox-datasources-upload-status) ·
+[datasources.validate-geojson](#mapbox-datasources-validate-geojson)
 
 **[Directions](#directions)** — [directions](#mapbox-directions)
 
@@ -970,7 +971,8 @@ to a datasource makes a numbered version, and named branches point at
 versions. A new datasource has no versions and no branches; an upload
 writes to `main` unless it names another branch. Seven operations.
 Uploading has none: its three steps are withheld, see
-[above](#api-command-groups).
+[above](#api-command-groups). `validate-geojson` is not an operation: it
+checks a file before an upload, locally.
 
 `list` needs `datasources:list`; `get`, `get-version` and `upload-status`
 need `datasources:read`; `create`, `set-branch` and `delete-branch` need
@@ -1304,6 +1306,132 @@ Tip: `-o json` for the response as the API sent it.
 
 Read straight after the upload started, `status` was `committed`,
 `ingested_chunks` was 0, and there was no `version`.
+
+### `mapbox datasources validate-geojson`
+
+Check GeoJSON before uploading it, and stop at the first invalid feature.
+It runs locally: no token, no request.
+
+An upload does not fail on a feature the API cannot ingest: the API drops it
+and adds a `DW1xx` warning to the upload. This tells you before you upload.
+It does not predict the features the API repairs (`DW2xx`) or the
+properties it changes (`DW3xx`).
+
+The input is what the API reads as GeoJSON: one GeoJSON text (a
+FeatureCollection, a Feature or a geometry), or line-delimited GeoJSON,
+with one per line. Either may be gzip-compressed. Gzip is detected from the
+data, as the API detects it. Empty input, and gzip that does not
+decompress, are invalid, because the API rejects them. Data after the last
+gzip member counts as gzip that does not decompress.
+
+Line-delimited input is read a line at a time, but one GeoJSON text is held
+in memory whole, as parsed JSON, which takes many times its size: a 99 MB
+FeatureCollection of a million points peaked at 1.7 GB, and the same
+features one per line at 19 MB. To check a large FeatureCollection, stream
+its features to stdin one per line; only the features are checked then, not
+the FeatureCollection around them. `jq -c '.features[]'` holds the whole
+file too; its `--stream` form does not:
+
+```sh
+jq -cn --stream 'fromstream(2|truncate_stream(inputs | select(.[0][0] == "features")))' big.geojson \
+  | mapbox datasources validate-geojson
+```
+
+If the first line is not JSON on its own, the whole input is read as one
+text, so line-delimited input with a broken first line is held whole too. A
+path has to be a regular file: to check a stream, pipe it to stdin.
+
+Each feature is checked against [RFC 7946](https://www.rfc-editor.org/rfc/rfc7946):
+- its `type` is `"Feature"`;
+- its `geometry` is a geometry or `null`;
+- its `properties` is an object or `null`;
+- its `id`, if it has one, is a string or a number.
+
+Each geometry is checked too:
+- a position has 2 or more numbers;
+- a LineString has 2 or more positions;
+- a Polygon's linear rings have 4 or more positions, and the last is the
+  same as the first, compared as parsed numbers with no tolerance;
+- a GeometryCollection has a `geometries` array.
+
+It does not check winding order, which RFC 7946 says a parser SHOULD NOT
+reject on, coordinate ranges, `bbox`, the members RFC 7946 §7.1 rules out
+(such as `coordinates` on a Feature), anything inside `properties`, or
+members RFC 7946 does not define.
+
+Where neither RFC 7946 nor the API says, nothing is reported:
+- a geometry on its own is a GeoJSON text, and counts as one feature;
+- empty `coordinates` pass, since RFC 7946 lets a reader take them as a
+  null geometry. That is a geometry's own `coordinates`: a position, line
+  or linear ring inside them is held to the rules above, but a polygon in a
+  MultiPolygon may have no rings, since RFC 7946 sets no minimum for them;
+- blank lines pass;
+- any line may be any GeoJSON text, a FeatureCollection included;
+- the input may be an RFC 8142 sequence, with a record separator before
+  each text;
+- a byte order mark is ignored.
+
+A lone `\r` does not end a line. JSON past the parser's limits cannot be
+read, and is invalid: a number out of a 64-bit float's range, nesting 128 or
+more levels deep, or a lone surrogate in a `\u` escape. RFC 8259 lets a
+parser limit numbers and nesting, and leaves lone surrogates to it.
+
+#### Parameters
+
+`[FILE]` is the GeoJSON to check, plain or gzip-compressed. Leave it out, or
+pass `-`, to read stdin.
+
+#### Examples
+
+```sh
+mapbox datasources validate-geojson earthquakes.geojson
+mapbox datasources validate-geojson earthquakes.geojson.gz
+jq -c '.features[]' earthquakes.geojson | mapbox datasources validate-geojson
+```
+
+#### Outputs
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+Valid: 2 features.
+```
+
+</td><td>
+
+```json
+{"feature_count":2,"valid":true}
+```
+
+</td></tr>
+</table>
+
+An invalid feature fails with `invalid_geojson` and exit code 1. Its index
+counts from 0 across the whole input, and line-delimited input also names
+the line:
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+Error: Feature 2 (line 3) is invalid: Polygon: a linear ring does not end where it starts (RFC 7946 §3.1.6).
+```
+
+</td><td>
+
+```json
+{"code":"invalid_geojson","message":"Feature 2 (line 3) is invalid: Polygon: a linear ring does not end where it starts (RFC 7946 §3.1.6)."}
+```
+
+</td></tr>
+</table>
+
+Malformed JSON has no feature index. It is reported by line and column;
+in line-delimited input, by line and the column within it; and in an
+RFC 8142 sequence, by record and the line and column within it.
 
 ---
 ## Directions
@@ -6696,7 +6824,8 @@ faults and are not:
 | `missing_path_parameters` | A `{username}`/`{owner}`/`{account}` placeholder went unresolved. |
 | `invalid_path_parameter` | A path parameter was `.` or `..`, which would move the request to a different endpoint. Other URL syntax in a path parameter (`/`, `?`, `#`, `\`) is percent-encoded rather than refused, so it names a segment instead of changing the URL's shape. |
 | `invalid_data` | `--data` was not valid JSON, or a `@<path>`/`@-` body was empty. |
-| `invalid_file` | A file could not be read: one named by `--file`, or one named by `--data @<path>`. Also a `@<path>` that is not valid UTF-8, which a JSON body has to be. |
+| `invalid_file` | Input could not be read: a file named by `--file` or by `--data @<path>`, or the file or stdin `datasources validate-geojson` checks, including a path there that is not a regular file. Also a `@<path>` that is not valid UTF-8, which a JSON body has to be. |
+| `invalid_geojson` | `datasources validate-geojson` found an invalid feature, or input it cannot read as GeoJSON. For an invalid feature, the message names its index, counted from 0. |
 | `binary_response` | The response was bytes and stdout is a terminal. Redirect it to a file. |
 | `missing_subcommand` | A command group was named with no operation. |
 | `cancelled` | A delete was declined at the confirmation prompt, and nothing was sent; or `workflow run` was interrupted (Ctrl-C, or on Unix SIGTERM or SIGHUP), and the steps after the current one did not run. |

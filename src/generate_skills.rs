@@ -804,7 +804,7 @@ fn value_name(arg: &Argument) -> String {
     if arg.value_type == "path" {
         return "PATH".to_string();
     }
-    // `uploadId` reads better as `UPLOAD_ID` than as `UPLOADID`, and the
+    // `highRes` reads better as `HIGH_RES` than as `HIGHRES`, and the
     // specs spell parameters both ways.
     let mut out = String::new();
     let mut previous: Option<char> = None;

@@ -2319,14 +2319,16 @@ mod tests {
             .filter(|op| op.is_withheld())
             .map(|op| op.command())
             .collect();
-        // Every WITHHELD_OPERATIONS entry is also disabled in the
-        // maintainer-only decision record right now, so stripping removes
-        // them from the bundled specs before this ever sees them — an
-        // empty `withheld` here means "still withheld, just
-        // doubly so" (physically absent, not merely filtered), not "this
-        // guard broke". If one becomes `enabled` there without a matching
-        // change here, it reappears in this list and the loop below still
-        // has to prove it's unreachable.
+        // Most WITHHELD_OPERATIONS entries are also disabled in the
+        // maintainer-only decision record, so stripping removes them from
+        // the bundled specs before this sees them. The datasources upload
+        // steps are the exception: they stay in the spec for their request
+        // shape, so this list is never empty and the loop below has real
+        // work to do.
+        assert!(
+            !withheld.is_empty(),
+            "the datasources upload steps are withheld, so this can't be empty"
+        );
 
         let app = build_app(&specs);
         let reachable = runnable_commands(&app);

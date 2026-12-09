@@ -35,7 +35,13 @@ const GROUPS: &[(&str, &[&str])] = &[
     (
         "Maps and data",
         &[
-            "styles", "sprites", "fonts", "tilesets", "static", "feedback",
+            "styles",
+            "sprites",
+            "fonts",
+            "tilesets",
+            "datasources",
+            "static",
+            "feedback",
         ],
     ),
     ("Search", &["search", "geocoder", "places"]),
@@ -74,6 +80,10 @@ const DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "tilesets",
         "Fetch vector and raster tiles, and query features at a point",
+    ),
+    (
+        "datasources",
+        "Create datasources and manage their versions and branches",
     ),
     ("static", "Render static map images and tiles"),
     (

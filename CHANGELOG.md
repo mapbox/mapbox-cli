@@ -22,6 +22,12 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- New `mapbox datasources` command group, on the Interlaken API: `list`,
+  `get`, `create`, `get-version`, `set-branch`, `delete-branch` and
+  `upload-status`. `mapbox auth login` now also asks for the
+  `datasources:list`, `datasources:read` and `datasources:write` scopes they
+  need; log in again to get them. Existing logins and commands keep working
+  as before.
 - The Linux binaries use mimalloc instead of musl's allocator, so reading
   and printing a large response takes about half as long (a 40 MB style
   went from about 630 ms to about 300 ms). Output and exit codes are

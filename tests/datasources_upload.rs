@@ -193,8 +193,14 @@ fn a_piped_stderr_gets_no_progress_line() {
     let file = config.join("earthquakes.geojson");
     std::fs::write(&file, r#"{"type":"FeatureCollection","features":[]}"#).expect("write");
     let mut cmd = command(&config, &base_url);
+    // Windows can't open a socket without `SystemRoot`.
+    let kept = |name: &str| {
+        name.starts_with("MAPBOX")
+            || name.eq_ignore_ascii_case("SystemRoot")
+            || name.eq_ignore_ascii_case("windir")
+    };
     for (name, _) in std::env::vars() {
-        if !name.starts_with("MAPBOX") {
+        if !kept(&name) {
             cmd.env_remove(name);
         }
     }

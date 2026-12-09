@@ -170,9 +170,13 @@ pub(crate) struct Argument {
     pub(crate) description: Option<String>,
     #[serde(skip_serializing_if = "is_false")]
     pub(crate) repeatable: bool,
-    /// Where the value ends up in the request: `path`, `query` or `body`.
+    /// Where the value ends up in the request: `path`, `query`, `header` or
+    /// `body`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) location: Option<&'static str>,
+    /// The header's name, for an argument sent in a header.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) header: Option<String>,
     /// `global` for an argument this command needs but does not declare —
     /// it is one of `global_options`, listed here because the request cannot
     /// be built without it.
@@ -234,6 +238,7 @@ impl Argument {
             description: None,
             repeatable: false,
             location: None,
+            header: None,
             source: None,
             content_type: None,
             multipart_field: None,
@@ -550,7 +555,16 @@ fn api_command(app: &Command, svc: &ServiceSpec, op: &Operation) -> CommandEntry
 
     arguments.extend(username_argument(op));
 
-    arguments.extend(op.query_params.iter().map(|param| {
+    let flags = op
+        .query_params
+        .iter()
+        .map(|param| (param, "query", None))
+        .chain(
+            op.header_params
+                .iter()
+                .map(|param| (param, "header", Some(param.name.clone()))),
+        );
+    arguments.extend(flags.map(|(param, location, header)| {
         let kind = if param.is_boolean {
             ArgKind::Flag
         } else {
@@ -559,7 +573,8 @@ fn api_command(app: &Command, svc: &ServiceSpec, op: &Operation) -> CommandEntry
         Argument {
             flag: Some(format!("--{}", param.arg_name)),
             required: param.required,
-            location: Some("query"),
+            location: Some(location),
+            header,
             accepts_false: param.is_boolean,
             ..parameter(param, kind)
         }

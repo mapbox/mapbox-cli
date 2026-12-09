@@ -640,8 +640,8 @@ mod tests {
         (
             "issues.tsv",
             include_str!("../tests/fixtures/commands_search/issues.tsv"),
-            49,
-            64,
+            44,
+            61,
         ),
         (
             "docs.tsv",
@@ -851,7 +851,9 @@ mod tests {
                 "mapbox sprites upload-batch",
             ),
             ("add a ttf font", "mapbox fonts upload"),
-            ("publish a tileset", "mapbox tilesets-cli"),
+            // Quoting is the first step of a Tilesets API v2 publish, whose id
+            // `publish --quote` then takes. `publish` ranks second.
+            ("publish a tileset", "mapbox tilesets quote-publish"),
             ("turn off telemetry", "mapbox config set"),
             ("check my proxy settings", "mapbox doctor"),
             ("uninstall the cli", "mapbox uninstall"),

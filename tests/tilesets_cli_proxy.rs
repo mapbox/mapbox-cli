@@ -246,14 +246,17 @@ fn globals_written_after_the_subcommand_are_forwarded() {
 }
 
 /// `tilesets` was reserved for a command of our own, and is now one: the
-/// generated group holding `get-tile`, `get-mvt`, `get-mrt` and `query`
-/// (#116). Nothing about it is the proxy, so a line written against the
-/// Python CLI's own subcommands has to fail here rather than being
-/// forwarded.
+/// generated group holding the tile commands (#116) and the Tilesets API v2
+/// commands. Nothing about it is the proxy, so a line written against one of
+/// the Python CLI's subcommands that the group lacks, such as `status`, has
+/// to fail here rather than being forwarded.
 #[test]
 fn the_tilesets_name_does_not_reach_the_proxy() {
     let stub = stub_for("reserved-name");
-    let output = run(&stub, &[TOKEN[0], TOKEN[1], "tilesets", "list", "someone"]);
+    let output = run(
+        &stub,
+        &[TOKEN[0], TOKEN[1], "tilesets", "status", "someone.trees"],
+    );
 
     assert_ne!(
         output.status.code(),
@@ -262,7 +265,7 @@ fn the_tilesets_name_does_not_reach_the_proxy() {
     );
     assert!(!output.status.success());
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("list"),
+        String::from_utf8_lossy(&output.stderr).contains("status"),
         "the error should name the subcommand `mapbox tilesets` does not have"
     );
 }

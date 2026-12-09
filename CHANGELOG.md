@@ -28,6 +28,15 @@ that may never merge. They are not releases and are not listed here.
   `datasources:list`, `datasources:read` and `datasources:write` scopes they
   need; log in again to get them. Existing logins and commands keep working
   as before.
+- `mapbox tilesets` gains 13 commands for Tilesets API v2: `list`, `get`,
+  `create`, `update`, `delete`, `get-recipe`, `update-recipe`,
+  `validate-recipe`, `quote-publish`, `publish`, `list-jobs`, `get-job` and
+  `get-tilejson`. A publish takes the id `quote-publish` returns as
+  `--quote`, sent as the `If-Match` header. Most of these calls need the
+  `datasources:read` scope `mapbox auth login` now asks for.
+- An API parameter the spec places in a header is sent as a request
+  header, shown by `--dry-run` and `--debug`, and listed in `--schema` with
+  `location: "header"` and the header's name in a new `header` field.
 - The Linux binaries use mimalloc instead of musl's allocator, so reading
   and printing a large response takes about half as long (a 40 MB style
   went from about 630 ms to about 300 ms). Output and exit codes are

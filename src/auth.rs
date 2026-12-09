@@ -75,6 +75,8 @@ pub(crate) const VALIDATION_ENDPOINT: &str = "https://api.mapbox.com/tokens/v2";
 // `datasources:list` and `datasources:read` became registrable on 2026-11-24
 // (mapbox/api-accounts#2285), and `datasources:write` (creating and branching
 // a datasource) on 2026-12-08 (mapbox/api-accounts#2343).
+// Tilesets API v2 needs `datasources:read` to read, quote, change or publish
+// a tileset.
 const DEFAULT_SCOPES_LIST: &[&str] = &[
     "styles:tiles",
     "styles:read",
@@ -2408,7 +2410,7 @@ mod tests {
             "statistics:read",
             "styles:download",
             "user-feedback:write",
-            // `datasources`.
+            // `datasources`, and most Tilesets API v2 calls.
             "datasources:list",
             "datasources:read",
             "datasources:write",

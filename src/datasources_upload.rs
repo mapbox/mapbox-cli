@@ -372,6 +372,7 @@ pub fn run(
         resume: status_action.map(|action| format!("{action} --wait")),
         already: Some(format!("upload {upload_id} was already committed")),
         summary: |state| state["status"].as_str().map(String::from),
+        failed: |state| failure(state, None, None).is_some(),
         debug: flags.debug,
     };
     let delay = wait::server_delay(Some(&state), None);

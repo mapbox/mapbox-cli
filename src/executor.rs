@@ -1868,6 +1868,16 @@ impl Waitable {
         }
     }
 
+    fn failed(self) -> fn(&serde_json::Value) -> bool {
+        match self {
+            Waitable::Quote => |_| false,
+            Waitable::Publish | Waitable::Job => |state| wait::job_failure(state).is_some(),
+            Waitable::Upload => {
+                |state| crate::datasources_upload::failure(state, None, None).is_some()
+            }
+        }
+    }
+
     /// The error a finished job or upload exits with, if it did not succeed.
     fn ended(self, state: &serde_json::Value, username: Option<&str>) -> Result<()> {
         let failure = match self {
@@ -1946,6 +1956,7 @@ impl Waiting<'_> {
             resume,
             already,
             summary: kind.summary(),
+            failed: kind.failed(),
             debug: request.debug,
         };
         let Caller {

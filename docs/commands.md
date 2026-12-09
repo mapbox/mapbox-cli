@@ -841,7 +841,8 @@ While waiting under `-o json`, each state the server reports is a line on
 stdout, the command's own answer first and the final state last: JSON
 Lines, always compact. A state the same as the one before is not printed
 again. Under `-o text`, stderr gets a line for each new state, with how
-long into the wait it came, and at a terminal a line below them is
+long into the wait it came; the last one is marked `✓`, or `✗` for a
+failed job or upload. At a terminal a line below them is
 redrawn with how long the current state has lasted and when the next check
 goes out; it is cleared when the wait ends, and not drawn under an agent or
 with `--debug`. The final state then goes to stdout as a field list. A
@@ -852,9 +853,9 @@ any other command does.
 
 ```text
 Waiting up to 30m for job ef3cny5rutnantsp4yomb5yl4. Stopping the wait leaves it running.
-     5s  queued
-    39s  processing
- 1m 22s  success
+     5s  · queued
+    39s  · processing
+ 1m 22s  ✓ success
 ```
 
 When the time runs out, the command exits 1 with `wait_timeout`. Only the

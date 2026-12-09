@@ -303,6 +303,8 @@ pub struct Follow<'a> {
     pub already: Option<String>,
     /// The word a person reads progress by: a job's `stage`.
     pub summary: fn(&Value) -> Option<String>,
+    /// Whether a final state is a failure, for the timeline's last mark.
+    pub failed: fn(&Value) -> bool,
     /// `--debug` prints each check's request line, which a line redrawn in
     /// place would break into.
     pub debug: bool,
@@ -320,10 +322,23 @@ impl Follow<'_> {
         delay: Option<Duration>,
         check: impl FnMut(Duration) -> Check,
     ) -> Result<Value> {
+        let color = style::enabled(std::io::stderr().is_terminal());
+        // Without a stage to show, the command's own answer may still say
+        // something a person should see, such as how a publish is billed.
+        if !self.mode.is_json() && (self.summary)(first).is_none() {
+            if let Some(message) = first["message"].as_str() {
+                output::progress(message);
+            }
+        }
         output::progress(&format!(
-            "Waiting up to {} for {}. Stopping the wait leaves it running.",
+            "Waiting up to {} for {}. {}",
             human(self.limit),
-            self.what
+            self.what,
+            style::paint(
+                "Stopping the wait leaves it running.",
+                &style::muted(),
+                color
+            )
         ));
         let started = clock.now();
         let live = (!self.mode.is_json() && !self.debug)
@@ -333,7 +348,6 @@ impl Follow<'_> {
             inner: clock,
             live: live.as_ref(),
         };
-        let color = style::enabled(std::io::stderr().is_terminal());
         let mut last_line = None;
         let mut last_summary = None;
         let mut seen = |state: &Value| -> Result<()> {
@@ -353,6 +367,7 @@ impl Follow<'_> {
                 }
                 output::progress(&timeline_line(
                     now.saturating_duration_since(started),
+                    Step::Passing,
                     summary,
                     color,
                 ));
@@ -363,13 +378,6 @@ impl Follow<'_> {
             }
             Ok(())
         };
-        // Without a stage to show, the command's own answer may still say
-        // something a person should see, such as how a publish is billed.
-        if !self.mode.is_json() && (self.summary)(first).is_none() {
-            if let Some(message) = first["message"].as_str() {
-                output::progress(message);
-            }
-        }
         seen(first)?;
         let outcome = poll(&clock, self.limit, delay, check, &mut seen);
         if let Some(live) = &live {
@@ -380,9 +388,19 @@ impl Follow<'_> {
                 if self.mode.is_json() {
                     output::emit(Mode::Json { pretty: false }, "", state.clone())?;
                 } else {
-                    // The last step of the timeline, so it says how long
-                    // the whole wait took.
-                    seen(&state)?;
+                    // The last step says how long the whole wait took and
+                    // how it ended, even when its state reads the same as
+                    // the one before.
+                    let step = if (self.failed)(&state) {
+                        Step::Failed
+                    } else {
+                        Step::Succeeded
+                    };
+                    let summary = (self.summary)(&state).unwrap_or_else(|| "done".into());
+                    let at = clock.now().saturating_duration_since(started);
+                    output::progress(&timeline_line(at, step, &summary, color));
+                    // Sets the result apart from the progress above it.
+                    output::progress("");
                     let (shown, left_out) = glance(&state);
                     let note = (!left_out.is_empty()).then(|| {
                         let names: Vec<String> =
@@ -530,9 +548,25 @@ fn glance(state: &Value) -> (Value, Vec<String>) {
 
 /// One step of the wait as it is printed: when the state was first seen,
 /// counted from the start of the wait, then the state.
-fn timeline_line(at: Duration, summary: &str, color: bool) -> String {
+#[derive(Clone, Copy)]
+enum Step {
+    Passing,
+    Succeeded,
+    Failed,
+}
+
+fn timeline_line(at: Duration, step: Step, summary: &str, color: bool) -> String {
     let at = format!("{:>7}", elapsed(at));
-    format!("{}  {summary}", style::paint(&at, &style::muted(), color))
+    let (mark, look) = match step {
+        Step::Passing => ("·", style::muted()),
+        Step::Succeeded => ("✓", style::accent()),
+        Step::Failed => ("✗", style::error()),
+    };
+    format!(
+        "{}  {} {summary}",
+        style::paint(&at, &style::muted(), color),
+        style::paint(mark, &look, color)
+    )
 }
 
 /// The line redrawn below the timeline: how long the current state has
@@ -934,16 +968,16 @@ pub(crate) mod tests {
     #[test]
     fn the_timeline_lines_up_each_state_after_when_it_was_seen() {
         assert_eq!(
-            timeline_line(Duration::from_millis(5900), "queued", false),
-            "     5s  queued"
+            timeline_line(Duration::from_millis(5900), Step::Passing, "queued", false),
+            "     5s  · queued"
         );
         assert_eq!(
-            timeline_line(secs(182), "success", false),
-            " 3m 02s  success"
+            timeline_line(secs(182), Step::Succeeded, "success", false),
+            " 3m 02s  ✓ success"
         );
         assert_eq!(
-            timeline_line(secs(3720), "success", false),
-            " 1h 02m  success"
+            timeline_line(secs(3720), Step::Failed, "failed", false),
+            " 1h 02m  ✗ failed"
         );
     }
 

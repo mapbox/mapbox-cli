@@ -216,9 +216,9 @@ pub fn command() -> Command {
         )
 }
 
-/// Each Python `tilesets` command and the native command that replaces it,
-/// from the V2 Scope mapping. `None` is a command no public endpoint covers
-/// yet.
+/// Each Python `tilesets` command and the native command that replaces it.
+/// `None` is a command no public endpoint covers yet. `docs/commands.md`
+/// shows readers the same table.
 ///
 /// The native commands run on Tilesets API v2 and the Interlaken API, so a
 /// replacement is the closest command, not always a drop-in for a v1
@@ -1164,8 +1164,9 @@ mod tests {
         replacement_advice(&args.iter().map(OsString::from).collect::<Vec<_>>())
     }
 
-    /// Telemetry's list is the Python CLI's own command list, so a command
-    /// missing here is one the notice can say nothing specific about.
+    /// Telemetry's list is copied by hand from the Python CLI, so a command
+    /// missing here is one the notice can say nothing specific about. A
+    /// command added upstream still has to be added to both by hand.
     #[test]
     fn every_python_command_has_a_replacement_entry() {
         let mut ours: Vec<&str> = REPLACEMENTS.iter().map(|(name, _)| *name).collect();
@@ -1211,25 +1212,28 @@ mod tests {
     }
 
     #[test]
-    fn a_replaced_command_names_its_replacement() {
-        assert_eq!(
-            advice(&["upload-source", "user", "src", "data.geojson"]),
-            "Use `mapbox datasources upload` instead."
-        );
-        assert_eq!(
-            advice(&["view-recipe", "user.tileset"]),
-            "Use `mapbox tilesets get-recipe` instead."
-        );
+    fn every_command_gets_its_own_advice() {
+        for (name, replacement) in REPLACEMENTS {
+            let expected = match replacement {
+                Some(replacement) => format!("Use `mapbox {replacement}` instead."),
+                None => format!(
+                    "`{name}` has no `mapbox` command yet. Other `tilesets` commands \
+                     moved to `mapbox tilesets` and `mapbox datasources`."
+                ),
+            };
+            assert_eq!(advice(&[name, "user.tileset"]), expected);
+        }
     }
 
+    /// Hand-written rather than derived, so held to the deprecation table.
     #[test]
-    fn a_command_with_no_replacement_says_so() {
-        let notice = advice(&["delete-source", "user", "src"]);
-        assert!(
-            notice.starts_with("`delete-source` has no `mapbox` command yet."),
-            "{notice}"
-        );
-        assert!(!notice.contains("Use `"), "{notice}");
+    fn the_help_marks_the_command_deprecated() {
+        let cmd = command();
+        let deprecated = crate::deprecation::find(COMMAND).is_some();
+        for text in [cmd.get_about(), cmd.get_long_about()] {
+            let text = text.expect("help text").to_string();
+            assert_eq!(text.starts_with("[deprecated] "), deprecated, "{text}");
+        }
     }
 
     /// A flag ahead of the command, such as `--help`, doesn't name it.

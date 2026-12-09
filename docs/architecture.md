@@ -136,6 +136,11 @@ flowchart LR
     tcli -- "⑤ writes to the terminal directly" --> out
 ```
 
+Deprecated since 1.2.0 in favor of the native `mapbox tilesets` and
+`mapbox datasources` commands, and removed in the next major version. Until
+then, each run prints a notice to stderr naming the replacement before it
+forwards.
+
 Implemented in `src/tilesets_cli.rs`. Everything after `mapbox tilesets-cli`
 is passed to the `tilesets` binary unchanged, including flags. So
 `mapbox tilesets-cli --help` prints the Tilesets CLI's own help. If

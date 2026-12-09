@@ -1459,7 +1459,9 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
     // mention.
     //
     // `tilesets-cli` warns in its own arm below, where the command it forwards
-    // is known.
+    // is known. Without this filter it would warn twice, which
+    // `the_deprecation_notice_names_the_replacement_and_changes_nothing_else`
+    // in tests/tilesets_cli_proxy.rs catches.
     if let Some(path) = typed_path(matches).filter(|path| path != tilesets_cli::COMMAND) {
         deprecation::warn_command(&path);
     }

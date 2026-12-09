@@ -38,8 +38,9 @@ pub struct Deprecation {
     /// The crate version that deprecated it, so the warning can say how long
     /// the notice has been up rather than just that it exists.
     pub since: &'static str,
-    /// What to use instead, typed the same way. `None` where nothing
-    /// replaces it.
+    /// What to use instead, typed the same way. `None` where no single
+    /// command replaces it; the command may then name one itself through
+    /// [`warn_command_with`].
     pub replacement: Option<&'static str>,
 }
 

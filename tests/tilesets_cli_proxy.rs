@@ -208,13 +208,43 @@ fn the_deprecation_notice_names_the_replacement_and_changes_nothing_else() {
         err.contains("Use `mapbox datasources get` instead."),
         "{err}"
     );
-    assert!(
-        !stdout(&output).contains("deprecated"),
-        "{}",
-        stdout(&output)
+    // stdout is the stub's report and nothing else: its argv, then its token.
+    assert_eq!(
+        stdout(&output),
+        "arg=view-source\narg=someone\narg=a-source\ntoken=sk.injected\n"
     );
-    assert_eq!(args_seen(&output), ["view-source", "someone", "a-source"]);
     assert_eq!(output.status.code(), Some(STUB_EXIT));
+}
+
+#[test]
+fn a_command_with_no_replacement_is_told_so() {
+    let stub = stub_for("deprecated-none");
+    let output = run(
+        &stub,
+        &["tilesets-cli", "delete-source", "someone", "a-source"],
+    );
+
+    let err = stderr(&output);
+    assert_eq!(err.matches("has been deprecated").count(), 1, "{err}");
+    assert!(
+        err.contains("`delete-source` has no `mapbox` command yet."),
+        "{err}"
+    );
+    assert!(!err.contains("Use `mapbox"), "{err}");
+}
+
+/// The first forwarded word can be anything, a token included.
+#[test]
+fn an_unknown_command_is_not_echoed() {
+    let stub = stub_for("deprecated-unknown");
+    let output = run(&stub, &["tilesets-cli", "sk.not-a-command", "list"]);
+
+    let err = stderr(&output);
+    assert!(
+        err.contains("Use `mapbox tilesets` and `mapbox datasources` instead."),
+        "{err}"
+    );
+    assert!(!err.contains("sk.not-a-command"), "{err}");
 }
 
 /// The security property from Diagram 3: a token on a command line is readable

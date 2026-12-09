@@ -1312,11 +1312,14 @@ pieces of up to 300 MiB:
 - Upload each piece. `append`, the default operation, adds it to the
   branch. To replace the data, upload the first with
   `--operation overwrite`.
-- Each upload moves the branch to a new version, so until the last one is
-  in, the branch holds part of the data.
-- `append` doesn't skip features already there. If a piece fails, check
-  which ones the branch has with `get` and `get-version` before sending
-  any again.
+- Each upload moves the branch to a new version once it is ingested, which
+  can be minutes after the command returns, so until the last one is in,
+  the branch holds part of the data.
+- `append` doesn't skip features already there. If a piece fails, wait
+  until `upload-status` says the pieces before it are `completed`, and a
+  few minutes more, since the failed one may still have been committed.
+  Then compare the `feature_count` that `get-version` reports for the
+  branch's version with the features sent, before sending anything again.
 
 An upload the API refuses with a `4xx`, such as a `422` for a format it
 can't ingest, ingested nothing. One that times out, loses its connection,
@@ -1372,8 +1375,9 @@ Uploading earthquakes.geojson (0.3 MiB)
 ```
 
 On a terminal, a line below it is redrawn with how much has been sent, then
-how long the API has been committing it, and cleared when the answer comes.
-Not when the command runs in the background or under an AI coding agent.
+how long the API has been committing it, and cleared when the request ends.
+Not when the command runs in the background or under an AI coding agent,
+nor in an editor's terminal it can't tell apart from one.
 
 The upload's state goes to stdout. The API's documented response, which
 `-o text` renders as a field list:

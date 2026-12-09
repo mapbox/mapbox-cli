@@ -68,6 +68,14 @@ fn error_of(out: &Output) -> serde_json::Value {
 /// Answers one request per connection with each response in turn, and
 /// returns each request line it was sent.
 fn serve(responses: Vec<(&'static str, String)>) -> (JoinHandle<Vec<String>>, String) {
+    serve_after(responses, Duration::ZERO)
+}
+
+/// [`serve`], waiting `delay` before each answer.
+fn serve_after(
+    responses: Vec<(&'static str, String)>,
+    delay: Duration,
+) -> (JoinHandle<Vec<String>>, String) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let addr = listener.local_addr().expect("the bound address");
     let server = std::thread::spawn(move || {
@@ -93,6 +101,7 @@ fn serve(responses: Vec<(&'static str, String)>) -> (JoinHandle<Vec<String>>, St
             reader
                 .read_exact(&mut request_body)
                 .expect("the request body");
+            std::thread::sleep(delay);
             let response = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
@@ -167,6 +176,40 @@ fn a_token_flag_is_used_for_every_request_over_a_stored_login() {
         serde_json::from_slice(&out.stdout).expect("the upload's state as JSON");
     assert_eq!(state["upload_id"], UPLOAD_ID);
     assert_eq!(state["status"], "committed");
+}
+
+/// The progress line is redrawn with `\r` and an erase escape, which a log
+/// or a script reading stderr would collect as noise. The answer is held
+/// for a second so a line drawn every 250 ms would show, and an agent's
+/// variables are dropped so they aren't what keeps it away.
+#[test]
+fn a_piped_stderr_gets_no_progress_line() {
+    let config = config_dir("piped-stderr");
+    let committed = (
+        "202 Accepted",
+        format!(r#"{{"upload_id":"{UPLOAD_ID}","status":"committed"}}"#),
+    );
+    let (server, base_url) = serve_after(vec![ok(), committed], Duration::from_millis(1200));
+    let file = config.join("earthquakes.geojson");
+    std::fs::write(&file, r#"{"type":"FeatureCollection","features":[]}"#).expect("write");
+    let mut cmd = command(&config, &base_url);
+    for (name, _) in std::env::vars() {
+        if !name.starts_with("MAPBOX") {
+            cmd.env_remove(name);
+        }
+    }
+    let out = cmd
+        .args(["-o", "json", "--username", "user", "--token", "sk.flag"])
+        .args(["datasources", "upload", "earthquakes"])
+        .arg(&file)
+        .output()
+        .expect("run mapbox");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    server.join().expect("the server thread");
+    assert!(!stderr.contains('\r'), "{stderr:?}");
+    assert!(!stderr.contains("\x1b[2K"), "{stderr:?}");
 }
 
 /// The upload prints its own `--debug` lines rather than the executor's.

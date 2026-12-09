@@ -207,8 +207,10 @@ pub fn run(
             ),
         )
         .with_remedy(Remedy::default().with_fix(&format!(
-            "Nothing was sent. Split it into files of up to {MAX_FILE_SIZE_MIB} MiB and upload \
-             each one: `append`, the default operation, adds each to the branch."
+            "Nothing was sent. Split it between features into files of up to \
+             {MAX_FILE_SIZE_MIB} MiB, compressing each on its own, and upload each one: \
+             `append`, the default operation, adds each to the branch, and \
+             `--operation overwrite` on the first replaces the data."
         )))
         .into());
     }
@@ -474,11 +476,9 @@ impl<R: Read> Read for Counting<R> {
 
 const METER_TICK: Duration = Duration::from_millis(250);
 
-/// One stderr line, redrawn while the file is sent: how much has gone, then
-/// how long the API has been answering, since a large file is committed
-/// before the answer comes back. In a pipe or a log the `Uploading` line
-/// stands alone. Not under an agent either: one that runs commands on a
-/// terminal would read four redraws a second as output. Dropping it clears
+/// Not drawn under an agent: one that runs commands on a terminal would read
+/// four redraws a second as output. It goes on after the last byte, since a
+/// large file is committed before the answer comes back. Dropping it clears
 /// the line, so whatever follows starts on a clean one.
 struct Meter {
     stop: Arc<AtomicBool>,
@@ -545,7 +545,8 @@ fn in_foreground() -> bool {
     style::terminal_foreground()
 }
 
-/// Windows has no background jobs on a console to draw over.
+/// A Windows console has no portable way to tell its foreground, so a job
+/// started with `start /b` draws over the prompt.
 #[cfg(not(unix))]
 fn in_foreground() -> bool {
     true
@@ -554,9 +555,9 @@ fn in_foreground() -> bool {
 fn meter_line(sent: u64, total: u64, elapsed: Duration, waiting: Option<Duration>) -> String {
     if let Some(waiting) = waiting {
         return format!(
-            "Sent {}, waiting for the API ({}s)",
+            "Sent {}, waiting for the API ({})",
             mebibytes(total),
-            waiting.as_secs()
+            crate::workflow::progress::elapsed(waiting)
         );
     }
     let percent = sent * 100 / total.max(1);
@@ -1101,7 +1102,9 @@ mod tests {
         assert!(cli.message.contains("over the 300 MiB"), "{}", cli.message);
         let fix = cli.fix.unwrap_or_default();
         assert!(
-            fix.contains("Split it") && fix.contains("`append`"),
+            fix.contains("Split it")
+                && fix.contains("`append`")
+                && fix.contains("`--operation overwrite`"),
             "{fix}"
         );
         let _ = std::fs::remove_file(path);
@@ -1413,7 +1416,16 @@ mod tests {
                 Duration::from_secs(40),
                 Some(Duration::from_secs(3))
             ),
-            "Sent 200.0 MiB, waiting for the API (3s)"
+            "Sent 200.0 MiB, waiting for the API (3.0s)"
+        );
+        assert_eq!(
+            meter_line(
+                total,
+                total,
+                Duration::from_secs(400),
+                Some(Duration::from_secs(320))
+            ),
+            "Sent 200.0 MiB, waiting for the API (5m 20s)"
         );
     }
 

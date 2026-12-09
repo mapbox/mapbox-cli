@@ -43,6 +43,15 @@ const DRY_RUN_HELP: &str = "Print the requests this would send, then exit withou
 /// Set by the command rather than by a flag.
 const TYPE_PARAM: &str = "type";
 const SINGLEPART: &str = "singlepart";
+const OPERATION_PARAM: &str = "operation";
+
+/// What running an upload again would do, should the first have been
+/// committed. `append` is the API's default.
+#[derive(Clone, Copy)]
+enum UploadOperation {
+    Append,
+    Overwrite,
+}
 
 const ACCESS_TOKEN: &str = "access_token";
 
@@ -51,10 +60,12 @@ const ACCESS_TOKEN: &str = "access_token";
 /// server. A production build ignores it, see `http::url_override`.
 const BASE_URL_ENV: &str = "MAPBOX_INTERNAL_DATASOURCES_URL";
 
-/// A 2xx answer whose body isn't JSON.
+/// A 2xx answer that isn't an upload's state.
 const UNEXPECTED_RESPONSE: &str = "unexpected_response";
 /// A file over [`MAX_FILE_SIZE_MIB`]. The code stays when the limit is raised.
 const FILE_TOO_LARGE: &str = "file_too_large";
+/// A file whose size changed between the check and the end of the request.
+const FILE_CHANGED: &str = "file_changed";
 
 const MIB: u64 = 1024 * 1024;
 /// api-sources' `MAX_CHUNK_SIZE_MB`, which it counts in MiB. Checked here
@@ -135,7 +146,7 @@ pub fn command(svc: &ServiceSpec) -> Option<Command> {
         .args(wait::args(wait::Default::Wait));
 
     for param in steps.flag_params() {
-        cmd = cmd.arg(crate::query_param_arg(param));
+        cmd = cmd.arg(crate::param_flag(param, false));
     }
     Some(cmd)
 }
@@ -233,6 +244,14 @@ pub fn run(
             upload_params.push((param.name.clone(), value.clone()));
         }
     }
+    let overwrites = upload_params
+        .iter()
+        .any(|(name, value)| name == OPERATION_PARAM && value == "overwrite");
+    let operation = if overwrites {
+        UploadOperation::Overwrite
+    } else {
+        UploadOperation::Append
+    };
 
     if flags.dry_run {
         let query = with_token(token.token.as_deref(), &extra);
@@ -270,7 +289,7 @@ pub fn run(
     let upload_query = [with_token(token.current(), &extra), upload_params].concat();
     let sent = Arc::new(AtomicU64::new(0));
     let body = file_body(path, size, Arc::clone(&sent))?;
-    let meter = Meter::start(sent, size);
+    let meter = Meter::start(Arc::clone(&sent), size);
     let answer = sender.exchange(
         "POST",
         &upload_url,
@@ -279,9 +298,16 @@ pub fn run(
         upload_budget(flags.timeout, size),
     );
     drop(meter);
-    let answer = answer.map_err(|err| not_uploaded(err, id))?;
+    let answer = answer.map_err(|err| match shrunk(path, size, &sent) {
+        Some(now) => cut_short(path, size, now),
+        None => not_uploaded(err, id, operation),
+    })?;
     if !answer.is_success() {
-        return Err(not_uploaded(sender.failure(steps.start, &answer), id));
+        return Err(not_uploaded(
+            sender.failure(steps.start, &answer),
+            id,
+            operation,
+        ));
     }
     let (http_status, request_id) = (answer.status, answer.request_id.clone());
     let state = parse_state(answer).map_err(|err| accepted_unreadable(err, id))?;
@@ -306,12 +332,24 @@ pub fn run(
         return Err(err.into());
     }
 
-    let upload_id = state["upload_id"].as_str().unwrap_or_default();
-    let upload = if upload_id.is_empty() {
-        "The upload".to_string()
-    } else {
-        format!("Upload {upload_id}")
+    // Required by the spec. Without it a 2xx is no upload's state, though the
+    // API still accepted the file.
+    let Some(upload_id) = state["upload_id"]
+        .as_str()
+        .filter(|upload_id| !upload_id.is_empty())
+        .map(str::to_string)
+    else {
+        let mut err = CliError::new(
+            UNEXPECTED_RESPONSE,
+            format!("The API answered {http_status} without an upload id"),
+        )
+        .with_request_id(request_id);
+        err.status = Some(http_status);
+        err.body = Some(state);
+        return Err(accepted_unreadable(err.into(), id));
     };
+    let upload_id = upload_id.as_str();
+    let upload = format!("Upload {upload_id}");
     let status_action = status_command(id, upload_id, username);
 
     if let Some(err) = failure(&state, Some(id), username) {
@@ -325,7 +363,7 @@ pub fn run(
     let now = std::fs::metadata(path).map(|metadata| metadata.len()).ok();
     if let Some(now) = now.filter(|now| *now != size) {
         return Err(CliError::new(
-            "file_changed",
+            FILE_CHANGED,
             format!(
                 "`{}` changed size during the upload, from {size} to {now} bytes",
                 path.display()
@@ -452,16 +490,20 @@ pub fn failure(state: &Value, id: Option<&str>, username: Option<&str>) -> Optio
 
 /// The upload request's failure, with what it means for the data.
 ///
-/// A 4xx other than 409 refused the upload, so nothing was ingested. A
-/// request that got no answer, a 5xx or a 409 may still have committed it,
-/// and running the command again with `append` would then add the data
-/// twice. Without the upload's id there's no looking it up, so this points at
-/// the datasource's branches instead.
-fn not_uploaded(err: anyhow::Error, id: &str) -> anyhow::Error {
+/// A 4xx other than 409 refused the upload, so nothing was ingested. A 2xx
+/// whose body couldn't be read accepted it. A request that got no answer, a
+/// 5xx or a 409 may still have committed it, and running the command again
+/// with `append` would then add the data twice. Without the upload's id
+/// there's no looking it up, so this points at the datasource's branches
+/// instead.
+fn not_uploaded(err: anyhow::Error, id: &str, operation: UploadOperation) -> anyhow::Error {
     let mut cli = match err.downcast::<CliError>() {
         Ok(cli) => cli,
         Err(err) => return err,
     };
+    if matches!(cli.status, Some(200..=299)) {
+        return accepted_unreadable(cli.into(), id);
+    }
     cli.message = format!("Upload: {}", cli.message);
     match cli.status {
         Some(status @ 400..=499) if status != 409 => {
@@ -476,9 +518,14 @@ fn not_uploaded(err: anyhow::Error, id: &str) -> anyhow::Error {
         }
         _ => {
             // Replaces a generic "retry", which is the wrong first move here.
-            let mut fix = may_be_committed(id);
+            let mut fix = may_be_committed(id, operation);
             if cli.code == "request_timed_out" {
-                fix.push_str(" If none has, raise `--timeout` before running it again.");
+                fix.push_str(match operation {
+                    UploadOperation::Append => {
+                        " If none appears, raise `--timeout` before running it again."
+                    }
+                    UploadOperation::Overwrite => " Raise `--timeout` before running it again.",
+                });
             }
             cli.fix = Some(fix);
             cli.with_remedy(Remedy::default().with_action(Some(get_command(id))))
@@ -487,12 +534,49 @@ fn not_uploaded(err: anyhow::Error, id: &str) -> anyhow::Error {
     }
 }
 
-fn may_be_committed(id: &str) -> String {
-    format!(
-        "The upload may have been committed anyway, and without its id there is no looking it \
-         up. Before running the command again with `--operation append`, which would add the \
-         data twice, wait a few minutes and check whether a branch of `{id}` has a new version."
+fn may_be_committed(id: &str, operation: UploadOperation) -> String {
+    let maybe = "The upload may have been committed anyway, and without its id there is no \
+                 looking it up.";
+    match operation {
+        UploadOperation::Overwrite => format!(
+            "{maybe} Running the command again is safe: `overwrite` replaces the branch's data \
+             rather than adding to it."
+        ),
+        UploadOperation::Append => format!(
+            "{maybe} Running it again with `append` would then add the data twice, so first \
+             check whether a branch of `{id}` has a new version. A version appears only once the \
+             upload is ingested, which can take a while for a large file."
+        ),
+    }
+}
+
+/// The file's size now, if it shrank before the request could send `size`
+/// bytes of it.
+fn shrunk(path: &Path, size: u64, sent: &AtomicU64) -> Option<u64> {
+    if sent.load(Ordering::Relaxed) >= size {
+        return None;
+    }
+    std::fs::metadata(path)
+        .ok()
+        .map(|metadata| metadata.len())
+        .filter(|now| *now < size)
+}
+
+/// The request ended short of the length it declared, so the API can't have
+/// committed it.
+fn cut_short(path: &Path, size: u64, now: u64) -> anyhow::Error {
+    CliError::new(
+        FILE_CHANGED,
+        format!(
+            "`{}` changed size during the upload, from {size} to {now} bytes",
+            path.display()
+        ),
     )
+    .with_remedy(Remedy::default().with_fix(
+        "Nothing was ingested: the file ran out before the request sent all of it. Run the \
+         command again once the file is complete.",
+    ))
+    .into()
 }
 
 /// A 2xx whose body couldn't be read: the upload was committed.
@@ -503,7 +587,7 @@ fn accepted_unreadable(err: anyhow::Error, id: &str) -> anyhow::Error {
             cli.fix = Some(format!(
                 "The API accepted the upload, so it is committed. Don't run the command again, \
                  which would upload the data a second time; check `{id}`'s branches for the new \
-                 version instead."
+                 version instead, which appears once the upload is ingested."
             ));
             cli.with_remedy(Remedy::default().with_action(Some(get_command(id))))
                 .into()
@@ -779,9 +863,14 @@ impl Sender<'_> {
             http::send(request).map_err(|e| executor::transport_failure("Request failed", e))?;
         let status = response.status().as_u16();
         let request_id = executor::request_id(response.headers());
-        let text = response
-            .text()
-            .map_err(|e| executor::transport_failure("Failed to read response", e))?;
+        // The status says whether the request was accepted, which matters
+        // more to an upload than the body that failed to arrive.
+        let text = response.text().map_err(|e| {
+            let mut err = executor::transport_failure("Failed to read response", e)
+                .with_request_id(request_id.clone());
+            err.status = Some(status);
+            err
+        })?;
         Ok(Answer {
             status,
             request_id,
@@ -931,6 +1020,8 @@ mod tests {
     const HANG_UP: &str = "hang up";
     /// In place of a status: answer nothing until the client gives up.
     const STALL: &str = "stall";
+    /// After a status: its body ends before its declared length.
+    const BREAK_OFF: &str = " (break off)";
 
     /// Answers one request per connection with each response in turn, and
     /// returns what it was sent. `Connection: close` keeps it to one request
@@ -969,12 +1060,18 @@ mod tests {
                     }
                     head.push_str(&lower);
                 }
-                let mut request_body = vec![0u8; length];
-                reader
-                    .read_exact(&mut request_body)
-                    .expect("the request body");
-                meanwhile(seen.len());
+                // Shorter than declared when the client gave up on sending it,
+                // which can end the connection with a reset rather than a close.
+                let mut request_body = vec![];
+                let _ = (&mut reader)
+                    .take(length as u64)
+                    .read_to_end(&mut request_body);
+                let whole = request_body.len() == length;
+                if whole {
+                    meanwhile(seen.len());
+                }
                 let answered = match status {
+                    _ if !whole => false,
                     HANG_UP => false,
                     STALL => {
                         std::thread::sleep(Duration::from_secs(3));
@@ -982,10 +1079,13 @@ mod tests {
                     }
                     _ => true,
                 };
+                let (status, declared) = match status.strip_suffix(BREAK_OFF) {
+                    Some(status) => (status, body.len() + 10),
+                    None => (status, body.len()),
+                };
                 let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nx-request-id: req-{}\r\nContent-Length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nx-request-id: req-{}\r\nContent-Length: {declared}\r\n\r\n{body}",
                     seen.len() + 1,
-                    body.len()
                 );
                 let mut stream = reader.into_inner();
                 if answered {
@@ -1303,7 +1403,7 @@ mod tests {
         let fix = cli.fix.expect("a fix");
         assert!(fix.contains("may have been committed"), "{fix}");
         assert!(
-            fix.ends_with("raise `--timeout` before running it again."),
+            fix.ends_with("If none appears, raise `--timeout` before running it again."),
             "{fix}"
         );
         server.join().expect("the server thread");
@@ -1548,6 +1648,138 @@ mod tests {
             )]
         );
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_file_that_shrank_during_the_upload_says_nothing_was_ingested() {
+        let path = file_of(10);
+        let shrinking = path.clone();
+        // After the GET and before the upload opens the file, which was
+        // measured at 10 bytes.
+        let (server, base_url) = serve_with(vec![ok(), uploaded()], move |n| {
+            if n == 0 {
+                std::fs::write(&shrinking, b"less").expect("shrink the test file");
+            }
+        });
+        let cli = cli_error(upload(&pointed_at(&base_url), &path, &[]).expect_err("it shrank"));
+
+        assert_eq!(cli.code, FILE_CHANGED);
+        assert!(
+            cli.message.contains("from 10 to 4 bytes"),
+            "{}",
+            cli.message
+        );
+        let fix = cli.fix.expect("a fix");
+        assert!(fix.starts_with("Nothing was ingested"), "{fix}");
+        assert!(!fix.contains("may have been"), "{fix}");
+        let seen = server.join().expect("the server thread");
+        // How much of it got out before the request gave up depends on timing.
+        assert!(seen[1].body.len() < 10, "{:?}", seen[1].body);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn an_upload_accepted_without_an_upload_id_says_it_was_committed() {
+        for body in [r#"{"message":"ok"}"#, "null", "[]", r#"{"upload_id":""}"#] {
+            let (server, base_url) = serve(vec![ok(), ("202 Accepted", body.to_string())]);
+            let path = file_of(10);
+            let cli = cli_error(upload(&pointed_at(&base_url), &path, &[]).expect_err(body));
+
+            assert_eq!(cli.code, UNEXPECTED_RESPONSE, "{body}");
+            assert!(
+                cli.message.contains("without an upload id"),
+                "{}",
+                cli.message
+            );
+            assert_eq!(cli.status, Some(202));
+            assert_eq!(cli.request_id.as_deref(), Some("req-2"));
+            assert!(cli.body.is_some(), "{body}");
+            let fix = cli.fix.expect("a fix");
+            assert!(fix.contains("it is committed"), "{body}: {fix}");
+            assert!(cli.next_actions.contains(&get_action()), "{body}");
+            server.join().expect("the server thread");
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn an_upload_accepted_with_a_body_that_breaks_off_says_it_was_committed() {
+        let (server, base_url) = serve(vec![ok(), ("202 Accepted (break off)", "{}".to_string())]);
+        let path = file_of(10);
+        let cli = cli_error(upload(&pointed_at(&base_url), &path, &[]).expect_err("cut short"));
+
+        assert_eq!(cli.status, Some(202));
+        assert_eq!(cli.request_id.as_deref(), Some("req-2"));
+        let fix = cli.fix.expect("a fix");
+        assert!(fix.contains("it is committed"), "{fix}");
+        assert!(!fix.contains("may have been"), "{fix}");
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_refusal_whose_body_breaks_off_says_nothing_was_ingested() {
+        let refused = ("422 Unprocessable Entity (break off)", "{}".to_string());
+        let (server, base_url) = serve(vec![ok(), refused]);
+        let path = file_of(10);
+        let cli = cli_error(upload(&pointed_at(&base_url), &path, &[]).expect_err("cut short"));
+
+        assert_eq!(cli.status, Some(422));
+        let fix = cli.fix.expect("a fix");
+        assert!(fix.ends_with("Nothing was ingested."), "{fix}");
+        assert!(!fix.contains("may have been"), "{fix}");
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn the_advice_after_an_unanswered_upload_follows_the_operation() {
+        for (extra, says, never) in [
+            (&[][..], "add the data twice", "is safe"),
+            (
+                &["--operation", "overwrite"][..],
+                "is safe",
+                "add the data twice",
+            ),
+        ] {
+            let (server, base_url) = serve(vec![ok(), (HANG_UP, String::new())]);
+            let path = file_of(10);
+            let cli = cli_error(upload(&pointed_at(&base_url), &path, extra).expect_err("hung up"));
+
+            let fix = cli.fix.expect("a fix");
+            assert!(fix.contains("may have been committed"), "{fix}");
+            assert!(
+                fix.contains(says) && !fix.contains(never),
+                "{extra:?}: {fix}"
+            );
+            server.join().expect("the server thread");
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn a_file_of_exactly_the_limit_is_not_refused() {
+        // Past the size check, the GET to the discard port fails instead.
+        let path = temp_path();
+        File::create(&path)
+            .and_then(|file| file.set_len(MAX_FILE_SIZE_MIB * MIB))
+            .expect("a sparse test file");
+        let cli = cli_error(
+            upload(&pointed_at("http://127.0.0.1:9"), &path, &[]).expect_err("nothing listens"),
+        );
+
+        assert_eq!(cli.code, "request_failed", "{}", cli.message);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn an_operation_the_spec_doesnt_list_is_refused() {
+        let err = command(&bundled())
+            .expect("the spec has every step")
+            .try_get_matches_from(["upload", "earthquakes", "file", "--operation", "overwrit"])
+            .expect_err("not an operation");
+
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     #[test]

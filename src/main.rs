@@ -284,11 +284,7 @@ fn takes_hyphen_leading_value(param: &spec::Parameter) -> bool {
 
 /// The flag for a spec's query parameter. Shared with `datasources upload`,
 /// whose flags are its upload-start operation's query parameters.
-fn query_param_arg(param: &spec::Parameter) -> Arg {
-    param_arg(param, false)
-}
-
-fn param_arg(param: &spec::Parameter, in_header: bool) -> Arg {
+fn param_flag(param: &spec::Parameter, in_header: bool) -> Arg {
     if param.is_boolean {
         // Present means `true`, as before, and `--flag=false` sends
         // `false`: several of these default to true at the API
@@ -399,7 +395,7 @@ fn build_operation_command(op: &spec::Operation) -> Command {
         .map(|param| (param, false))
         .chain(op.header_params.iter().map(|param| (param, true)));
     for (param, in_header) in flags {
-        cmd = cmd.arg(param_arg(param, in_header));
+        cmd = cmd.arg(param_flag(param, in_header));
     }
 
     if let Some(waitable) = executor::Waitable::of(op) {

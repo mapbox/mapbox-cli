@@ -282,3 +282,29 @@ fn use_login_with_no_stored_login_fails_before_any_request() {
         "{error}"
     );
 }
+
+#[test]
+fn an_operation_the_spec_doesnt_list_exits_2_before_any_request() {
+    // Nothing listens on the discard port, so a request would fail with a
+    // different error.
+    let config = config_dir("bad-operation");
+    let file = config.join("earthquakes.geojson");
+    std::fs::write(&file, r#"{"type":"FeatureCollection","features":[]}"#).expect("write");
+    let out = command(&config, "http://127.0.0.1:9")
+        .args(["-o", "json", "--username", "user", "--token", "pk.test"])
+        .args(["datasources", "upload", "earthquakes"])
+        .arg(&file)
+        .args(["--operation", "overwrit"])
+        .output()
+        .expect("run mapbox");
+
+    assert_eq!(out.status.code(), Some(2));
+    let error = error_of(&out);
+    assert_eq!(error["code"], "usage", "{error}");
+    assert!(
+        error["fix"]
+            .as_str()
+            .is_some_and(|fix| fix.contains("'overwrite'")),
+        "{error}"
+    );
+}

@@ -1405,19 +1405,23 @@ pieces of up to 300 MiB:
   the command waits for unless given `--no-wait`. Until the last one is
   in, the branch holds part of the data.
 - `append` doesn't skip features already there. If a piece fails, wait
-  until `upload-status` says the pieces before it are `completed`, and a
-  few minutes more, since the failed one may still have been committed.
+  until `upload-status` says the pieces before it are `completed`, then
+  wait longer, since the failed one may still have been committed and a
+  large piece can take a while to ingest.
   Then compare the `feature_count` that `get-version` reports for the
   branch's version with the features sent, before sending anything again.
 
 An upload the API refuses with a `4xx`, such as a `422` for a format it
 can't ingest, ingested nothing. One that times out, loses its connection,
 or gets a `5xx` or `409` may still have been committed, and without its
-upload id there is no looking it up, so its error says to check the
-datasource's branches with `get` before running again: with `append`, a
-second upload adds the data twice. If the file changes size while it is
-sent, the upload is committed with the bytes there were at the start, and
-the command exits with the error code `file_changed`.
+upload id there is no looking it up. With `append`, a second upload adds
+the data twice, so its error says to check the datasource's branches with
+`get` before running again; a new version appears only once the upload is
+ingested, which can take a while for a large file. With `overwrite`,
+running again is safe. If the file changes size while it is sent, the
+command exits with the error code `file_changed`: a file that ran out
+before all of it was sent ingested nothing; otherwise the upload was
+committed with the bytes there were at the start.
 
 Once the upload is committed, the command waits until the API has
 ingested it: until its status is `completed`, `failed` or `retry`. An
@@ -7031,12 +7035,12 @@ faults and are not:
 | `missing_path_parameters` | A `{username}`/`{owner}`/`{account}` placeholder went unresolved. |
 | `invalid_path_parameter` | A path parameter was `.` or `..`, which would move the request to a different endpoint. Other URL syntax in a path parameter (`/`, `?`, `#`, `\`) is percent-encoded rather than refused, so it names a segment instead of changing the URL's shape. |
 | `invalid_data` | `--data` was not valid JSON, or a `@<path>`/`@-` body was empty. |
-| `invalid_file` | Input could not be read: a file named by `--file` or by `--data @<path>`; the file given to `datasources upload`, which is also refused when it is empty; or the file or stdin `datasources validate-geojson` checks, including a path there that is not a regular file. Also a `@<path>` that is not valid UTF-8, which a JSON body has to be. |
+| `invalid_file` | Input could not be read: a file named by `--file` or by `--data @<path>`, the file given to `datasources upload`, which is also refused when it is empty, or the file or stdin `datasources validate-geojson` checks, including a path there that is not a regular file. Also a `@<path>` that is not valid UTF-8, which a JSON body has to be. |
 | `invalid_geojson` | `datasources validate-geojson` found an invalid feature, or input it cannot read as GeoJSON. For an invalid feature, the message names its index, counted from 0. |
 | `file_too_large` | The file given to `datasources upload` is over the size it can upload, now 300 MiB. Nothing was sent. |
-| `file_changed` | The file given to `datasources upload` changed size while it was sent. The upload was committed with the bytes there were at the start; `next_actions` names its `upload-status`. |
+| `file_changed` | The file given to `datasources upload` changed size while it was sent. If it shrank before all of it was sent, the request ended early and nothing was ingested. Otherwise the upload was committed with the bytes there were at the start, and `next_actions` names its `upload-status`. |
 | `upload_failed` | An upload ended as `failed` or `retry`: `datasources upload` committed it and the API said so, or a wait on `datasources upload-status` saw it. The message carries the API's reason. |
-| `unexpected_response` | `datasources upload` got a 2xx answer it can't use. A body that isn't JSON means the upload was committed anyway, so check the datasource's branches with `get` rather than running the command again. An upload of another type than `singlepart` means nothing was ingested. Also a wait's status check answered with something that isn't JSON. |
+| `unexpected_response` | `datasources upload` got a 2xx answer it can't use. A body that isn't JSON or has no upload id means the upload was committed anyway, so check the datasource's branches with `get` rather than running the command again. An upload of another type than `singlepart` means nothing was ingested. Also a wait's status check answered with something that isn't JSON. |
 | `wait_timeout` | A wait ran out of time, set by `--wait-timeout` or 30m. The work carries on at the server; `next_actions` names the command that checks on it and waits again. See [Waiting on the server](#waiting-on-the-server). |
 | `job_failed` | `tilesets publish --wait` or `tilesets get-job --wait` saw the job end as `failed` or `superseded`. The message carries the job's errors. |
 | `binary_response` | The response was bytes and stdout is a terminal. Redirect it to a file. |

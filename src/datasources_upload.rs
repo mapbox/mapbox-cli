@@ -312,9 +312,9 @@ pub fn run(
     } else {
         format!("Upload {upload_id}")
     };
-    let status_action = status_command(id, upload_id);
+    let status_action = status_command(id, upload_id, username);
 
-    if let Some(err) = failure(&state, Some(id)) {
+    if let Some(err) = failure(&state, Some(id), username) {
         return Err(err);
     }
 
@@ -372,12 +372,14 @@ pub fn run(
         resume: status_action.map(|action| format!("{action} --wait")),
         already: Some(format!("upload {upload_id} was already committed")),
         summary: |state| state["status"].as_str().map(String::from),
+        debug: flags.debug,
     };
     let delay = wait::server_delay(Some(&state), None);
     let state = follow.run(clock, &state, delay, |remaining| {
         let remedy =
             |status, text: &str| remedy::for_http(status, steps.status, matches, username, text);
-        // A refresh can take a request of its own, and the deadline covers it.
+        // A refresh can take a request of its own. Its time comes off what is
+        // left, though the deadline can't cut it short.
         let refreshing = Instant::now();
         let current = token.current().map(String::from);
         let remaining = remaining.saturating_sub(refreshing.elapsed());
@@ -391,13 +393,18 @@ pub fn run(
             Err(check) => check,
         }
     })?;
-    failure(&state, Some(id)).map_or(Ok(()), Err)
+    failure(&state, Some(id), username).map_or(Ok(()), Err)
 }
 
-fn status_command(id: &str, upload_id: &str) -> Option<String> {
+/// `username` is spelled out because it may have been typed rather than
+/// stored; without it the command would check another account's upload.
+fn status_command(id: &str, upload_id: &str, username: Option<&str>) -> Option<String> {
     (!upload_id.is_empty()).then(|| {
+        let account = username
+            .map(|username| format!(" --username {}", remedy::shell_quoted(username)))
+            .unwrap_or_default();
         format!(
-            "mapbox {SERVICE} upload-status {} {}",
+            "mapbox {SERVICE} upload-status {} {}{account}",
             remedy::shell_quoted(id),
             remedy::shell_quoted(upload_id)
         )
@@ -407,7 +414,7 @@ fn status_command(id: &str, upload_id: &str) -> Option<String> {
 /// The error an upload the API reports as `failed` or `retry` exits with.
 /// Shared with `upload-status --wait`. `id` is the datasource's, when the
 /// state may not carry it.
-pub fn failure(state: &Value, id: Option<&str>) -> Option<anyhow::Error> {
+pub fn failure(state: &Value, id: Option<&str>, username: Option<&str>) -> Option<anyhow::Error> {
     let status @ ("failed" | "retry") = state["status"].as_str()? else {
         return None;
     };
@@ -423,15 +430,15 @@ pub fn failure(state: &Value, id: Option<&str>) -> Option<anyhow::Error> {
         other => other.to_string(),
     };
     let fix = if status == "retry" {
-        "Nothing was ingested. The API calls this error transient: running the command again \
-         starts a new upload."
+        "Nothing was ingested. The API calls this error transient: running `mapbox datasources \
+         upload` again starts a new upload."
     } else {
         "Nothing was ingested. The API calls this error unrecoverable, so uploading the same \
          file again would fail the same way."
     };
     let action = id
         .or(state["id"].as_str())
-        .and_then(|id| status_command(id, upload_id));
+        .and_then(|id| status_command(id, upload_id, username));
     Some(
         CliError::new(
             "upload_failed",
@@ -627,14 +634,14 @@ fn draw_meter(sent: &AtomicU64, total: u64, stop: &AtomicBool) {
 }
 
 #[cfg(unix)]
-fn in_foreground() -> bool {
+pub(crate) fn in_foreground() -> bool {
     style::terminal_foreground()
 }
 
 /// A Windows console has no portable way to tell its foreground, so a job
 /// started with `start /b` draws over the prompt.
 #[cfg(not(unix))]
-fn in_foreground() -> bool {
+pub(crate) fn in_foreground() -> bool {
     true
 }
 
@@ -1376,9 +1383,9 @@ mod tests {
         assert!(cli
             .fix
             .expect("a fix")
-            .contains("running the command again starts a new upload"));
+            .contains("running `mapbox datasources upload` again starts a new upload"));
         assert!(cli.next_actions.contains(&format!(
-            "mapbox datasources upload-status earthquakes {UPLOAD_ID}"
+            "mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user"
         )));
         server.join().expect("the server thread");
         let _ = std::fs::remove_file(path);
@@ -1440,7 +1447,7 @@ mod tests {
             .expect("a fix")
             .contains("committed with the first 10 bytes"));
         assert!(cli.next_actions.contains(&format!(
-            "mapbox datasources upload-status earthquakes {UPLOAD_ID}"
+            "mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user"
         )));
         let seen = server.join().expect("the server thread");
         assert_eq!(seen[1].body.len(), 10);
@@ -1489,7 +1496,7 @@ mod tests {
         assert_eq!(
             cli.next_actions,
             [format!(
-                "mapbox datasources upload-status earthquakes {UPLOAD_ID}"
+                "mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user"
             )]
         );
         let _ = std::fs::remove_file(path);
@@ -1514,7 +1521,7 @@ mod tests {
         assert_eq!(
             cli.next_actions.last().map(String::as_str),
             Some(
-                format!("mapbox datasources upload-status earthquakes {UPLOAD_ID} --wait").as_str()
+                format!("mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user --wait").as_str()
             )
         );
         let _ = std::fs::remove_file(path);
@@ -1531,7 +1538,7 @@ mod tests {
         assert_eq!(
             cli.next_actions,
             [format!(
-                "mapbox datasources upload-status earthquakes {UPLOAD_ID} --wait"
+                "mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user --wait"
             )]
         );
         let _ = std::fs::remove_file(path);
@@ -1565,6 +1572,43 @@ mod tests {
             "{}",
             seen[1].line
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A wait can outlast a login token, so each status check asks again.
+    #[test]
+    fn a_login_token_is_asked_for_again_before_each_status_check() {
+        let asked = std::cell::Cell::new(0);
+        let refresh = || {
+            asked.set(asked.get() + 1);
+            Some(format!("tk.{}", asked.get()))
+        };
+        let token = Token {
+            token: Some("tk.0".to_string()),
+            refresh: Some(&refresh),
+            username: Some("user"),
+        };
+        let (server, base_url) = serve(vec![
+            ok(),
+            uploaded(),
+            upload_state("committed"),
+            upload_state("completed"),
+        ]);
+        let path = file_of(10);
+        upload_with(&pointed_at(&base_url), &path, &["--wait"], token, &|err| {
+            err
+        })
+        .expect("the upload is ingested");
+
+        let seen = server.join().expect("the server thread");
+        assert_eq!(seen.len(), 4);
+        for (check, expected) in seen[2..].iter().zip(["tk.3", "tk.4"]) {
+            assert!(
+                check.line.contains(&format!("access_token={expected}")),
+                "{}",
+                check.line
+            );
+        }
         let _ = std::fs::remove_file(path);
     }
 

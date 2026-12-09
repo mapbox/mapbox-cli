@@ -11,13 +11,15 @@
 //! work are done before it starts. When it runs out, the CLI stops asking and
 //! exits non-zero; the server's work carries on.
 
+use std::cell::RefCell;
+use std::io::IsTerminal;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::{Arg, ArgAction, ArgMatches};
 use serde_json::Value;
 
-use crate::output::{self, CliError, Mode};
+use crate::output::{self, style, CliError, Mode};
 use crate::remedy::Remedy;
 
 pub const WAIT_ARG: &str = "wait";
@@ -301,6 +303,9 @@ pub struct Follow<'a> {
     pub already: Option<String>,
     /// The word a person reads progress by: a job's `stage`.
     pub summary: fn(&Value) -> Option<String>,
+    /// `--debug` prints each check's request line, which a line redrawn in
+    /// place would break into.
+    pub debug: bool,
 }
 
 impl Follow<'_> {
@@ -320,6 +325,15 @@ impl Follow<'_> {
             human(self.limit),
             self.what
         ));
+        let started = clock.now();
+        let live = (!self.mode.is_json() && !self.debug)
+            .then(Live::for_stderr)
+            .flatten();
+        let clock = Watched {
+            inner: clock,
+            live: live.as_ref(),
+        };
+        let color = style::enabled(std::io::stderr().is_terminal());
         let mut last_line = None;
         let mut last_summary = None;
         let mut seen = |state: &Value| -> Result<()> {
@@ -332,7 +346,16 @@ impl Follow<'_> {
                 }
             } else if summary.is_some() && summary != last_summary {
                 let summary = summary.as_deref().unwrap_or_default();
-                output::progress(&format!("{}: {summary}", capitalized(&self.what)));
+                let now = clock.now();
+                if let Some(live) = &live {
+                    live.clear();
+                    live.entered(summary, now);
+                }
+                output::progress(&timeline_line(
+                    now.saturating_duration_since(started),
+                    summary,
+                    color,
+                ));
             }
             // Kept in both modes: the timeout says where things stood.
             if summary.is_some() {
@@ -348,14 +371,31 @@ impl Follow<'_> {
             }
         }
         seen(first)?;
-        let outcome = poll(clock, self.limit, delay, check, &mut seen)
-            .map_err(|error| self.interrupted(error))?;
-        match outcome {
+        let outcome = poll(&clock, self.limit, delay, check, &mut seen);
+        if let Some(live) = &live {
+            live.clear();
+        }
+        match outcome.map_err(|error| self.interrupted(error))? {
             Outcome::Done(state) => {
                 if self.mode.is_json() {
                     output::emit(Mode::Json { pretty: false }, "", state.clone())?;
                 } else {
-                    output::emit_value(self.mode, &state, None, Some(self.service), None)?;
+                    // The last step of the timeline, so it says how long
+                    // the whole wait took.
+                    seen(&state)?;
+                    let (shown, left_out) = glance(&state);
+                    let note = (!left_out.is_empty()).then(|| {
+                        let names: Vec<String> =
+                            left_out.iter().map(|key| format!("`{key}`")).collect();
+                        format!("Left out above: {}.", names.join(", "))
+                    });
+                    output::emit_value(
+                        self.mode,
+                        &shown,
+                        None,
+                        Some(self.service),
+                        note.as_deref(),
+                    )?;
                 }
                 Ok(state)
             }
@@ -453,11 +493,176 @@ pub fn human(duration: Duration) -> String {
     }
 }
 
-fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
+/// The final state as a person reads it after a wait: the fields a field
+/// list can show, and the names of the rest. A finished job carries its
+/// recipe and per-zoom tile statistics, which would otherwise turn the whole
+/// answer into screens of JSON. `-o json` still prints every field.
+fn glance(state: &Value) -> (Value, Vec<String>) {
+    let Some(object) = state.as_object() else {
+        return (state.clone(), Vec::new());
+    };
+    let flat = |value: &Value| match value {
+        Value::Array(items) => items
+            .iter()
+            .all(|item| !item.is_object() && !item.is_array()),
+        Value::Object(_) => false,
+        _ => true,
+    };
+    let mut shown = serde_json::Map::new();
+    let mut left_out = Vec::new();
+    for (key, value) in object {
+        let fits = match value {
+            Value::Object(nested) => nested.values().all(flat),
+            other => flat(other),
+        };
+        if fits {
+            shown.insert(key.clone(), value.clone());
+        } else {
+            left_out.push(key.clone());
+        }
+    }
+    if shown.is_empty() {
+        // Nothing would be left to read.
+        return (state.clone(), Vec::new());
+    }
+    (Value::Object(shown), left_out)
+}
+
+/// One step of the wait as it is printed: when the state was first seen,
+/// counted from the start of the wait, then the state.
+fn timeline_line(at: Duration, summary: &str, color: bool) -> String {
+    let at = format!("{:>7}", elapsed(at));
+    format!("{}  {summary}", style::paint(&at, &style::muted(), color))
+}
+
+/// The line redrawn below the timeline: how long the current state has
+/// lasted, and when the next check goes out (`None` while one is in flight).
+fn live_line(frame: &str, summary: &str, lasted: Duration, next: Option<Duration>) -> String {
+    let state = if summary.is_empty() {
+        "waiting"
+    } else {
+        summary
+    };
+    let next = match next {
+        Some(next) => format!("next check in {}s", next.as_secs_f64().ceil() as u64),
+        None => "checking".to_string(),
+    };
+    format!("{frame} {state} for {} · {next}", elapsed(lasted))
+}
+
+/// Whole seconds: `3s`, `2m 05s`, `1h 02m`. Checks are seconds apart, so a
+/// tenth would only flicker.
+fn elapsed(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {:02}m", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
+/// The spinner's frame rate, as a workflow step's; the seconds beside it
+/// still change once a second.
+const TICK: Duration = Duration::from_millis(80);
+
+/// The line a person at a terminal watches during a wait. Not drawn under an
+/// agent, which would read every redraw as output, nor on a
+/// stream that can't redraw a line in place. Dropping it clears the line.
+struct Live {
+    color: bool,
+    shown: RefCell<Shown>,
+}
+
+#[derive(Default)]
+struct Shown {
+    summary: String,
+    since: Option<Instant>,
+    frame: usize,
+    drawn: bool,
+}
+
+impl Live {
+    fn for_stderr() -> Option<Live> {
+        let terminal = std::io::stderr().is_terminal();
+        (style::redraws(terminal) && crate::agent_detect::detect_agent().is_none()).then(|| Live {
+            color: style::enabled(terminal),
+            shown: RefCell::default(),
+        })
+    }
+
+    fn entered(&self, summary: &str, at: Instant) {
+        let mut shown = self.shown.borrow_mut();
+        shown.summary = summary.to_string();
+        shown.since = Some(at);
+    }
+
+    fn draw(&self, now: Instant, next_check: Option<Instant>) {
+        // A wait sent to the background with Ctrl-Z and `bg` must not draw
+        // over the prompt.
+        if !crate::datasources_upload::in_foreground() {
+            return;
+        }
+        let mut shown = self.shown.borrow_mut();
+        shown.frame = (shown.frame + 1) % FRAMES.len();
+        let lasted = shown
+            .since
+            .map(|since| now.saturating_duration_since(since))
+            .unwrap_or_default();
+        let next = next_check.map(|at| at.saturating_duration_since(now));
+        let line = live_line(FRAMES[shown.frame], &shown.summary, lasted, next);
+        eprint!(
+            "\r\x1b[2K  {}",
+            style::paint(&line, &style::muted(), self.color)
+        );
+        shown.drawn = true;
+    }
+
+    fn clear(&self) {
+        let mut shown = self.shown.borrow_mut();
+        if shown.drawn {
+            eprint!("\r\x1b[2K");
+            shown.drawn = false;
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// A clock whose sleeps keep the live line moving.
+struct Watched<'a> {
+    inner: &'a dyn Clock,
+    live: Option<&'a Live>,
+}
+
+impl Clock for Watched<'_> {
+    fn now(&self) -> Instant {
+        self.inner.now()
+    }
+
+    fn jitter(&self) -> f64 {
+        self.inner.jitter()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        let Some(live) = self.live else {
+            return self.inner.sleep(duration);
+        };
+        let end = self.inner.now() + duration;
+        loop {
+            let now = self.inner.now();
+            if now >= end {
+                break;
+            }
+            live.draw(now, Some(end));
+            self.inner.sleep((end - now).min(TICK));
+        }
+        live.draw(self.inner.now(), None);
     }
 }
 
@@ -724,6 +929,73 @@ pub(crate) mod tests {
         ] {
             assert!(parse_limit(bad).is_err(), "{bad} should be refused");
         }
+    }
+
+    #[test]
+    fn the_timeline_lines_up_each_state_after_when_it_was_seen() {
+        assert_eq!(
+            timeline_line(Duration::from_millis(5900), "queued", false),
+            "     5s  queued"
+        );
+        assert_eq!(
+            timeline_line(secs(182), "success", false),
+            " 3m 02s  success"
+        );
+        assert_eq!(
+            timeline_line(secs(3720), "success", false),
+            " 1h 02m  success"
+        );
+    }
+
+    #[test]
+    fn a_finished_job_is_shown_without_its_recipe_and_tile_statistics() {
+        let job = serde_json::json!({
+            "id": "job1",
+            "stage": "success",
+            "cu": 0.35,
+            "errors": [],
+            "warnings": ["slow"],
+            "recipe": {"version": 1, "layers": {"quakes": {"maxzoom": 6}}},
+            "layer_stats": {"quakes": {"zooms": {"0": {"size_histogram": [0, 0]}}}},
+            "tags": {"preview": "a6"},
+        });
+        let (shown, left_out) = glance(&job);
+        assert_eq!(
+            shown,
+            serde_json::json!({
+                "id": "job1",
+                "stage": "success",
+                "cu": 0.35,
+                "errors": [],
+                "warnings": ["slow"],
+                "tags": {"preview": "a6"},
+            })
+        );
+        assert_eq!(left_out, ["layer_stats", "recipe"]);
+        // A flat state, as an upload's, is shown whole.
+        let upload = serde_json::json!({"upload_id": "up1", "status": "completed"});
+        assert_eq!(glance(&upload), (upload.clone(), Vec::<String>::new()));
+    }
+
+    #[test]
+    fn the_live_line_counts_down_to_the_next_check() {
+        assert_eq!(
+            live_line(
+                "⠋",
+                "processing",
+                secs(130),
+                Some(Duration::from_millis(7200))
+            ),
+            "⠋ processing for 2m 10s · next check in 8s"
+        );
+        assert_eq!(
+            live_line("⠋", "processing", secs(3), None),
+            "⠋ processing for 3s · checking"
+        );
+        assert_eq!(
+            live_line("⠋", "", secs(3), None),
+            "⠋ waiting for 3s · checking"
+        );
     }
 
     #[test]

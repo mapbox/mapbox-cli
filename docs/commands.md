@@ -832,7 +832,7 @@ and none is started that couldn't begin before the time runs out.
 
 No answer, a 429 or a 5xx is checked again; after 5 such failures in a
 row the wait stops with the last one's error. Any other failure ends the
-wait at once. Either way the error's `next_actions` ends with the command
+wait at once. Either way the error's `next_actions` includes the command
 that waits again, and when the work was already under way (an upload
 committed, a job started), the message says so: running the command again
 would repeat it.
@@ -840,9 +840,22 @@ would repeat it.
 While waiting under `-o json`, each state the server reports is a line on
 stdout, the command's own answer first and the final state last: JSON
 Lines, always compact. A state the same as the one before is not printed
-again. Under `-o text`, progress goes to stderr and the final state is
-rendered as usual. A command that doesn't wait, or whose work had already
-ended, prints one document as any other command does.
+again. Under `-o text`, stderr gets a line for each new state, with how
+long into the wait it came, and at a terminal a line below them is
+redrawn with how long the current state has lasted and when the next check
+goes out; it is cleared when the wait ends, and not drawn under an agent or
+with `--debug`. The final state then goes to stdout as a field list. A
+field too nested for one, such as a finished job's `recipe` and
+`layer_stats`, is named in a tip instead; `-o json` prints it. A command
+that doesn't wait, or whose work had already ended, prints one document as
+any other command does.
+
+```text
+Waiting up to 30m for job ef3cny5rutnantsp4yomb5yl4. Stopping the wait leaves it running.
+     5s  queued
+    39s  processing
+ 1m 22s  success
+```
 
 When the time runs out, the command exits 1 with `wait_timeout`. Only the
 wait has stopped: the server carries on. `next_actions` names the command

@@ -161,14 +161,14 @@ fn a_token_flag_is_used_for_every_request_over_a_stored_login() {
     .expect("write the stored login");
     let committed = (
         "202 Accepted",
-        format!(r#"{{"upload_id":"{UPLOAD_ID}","status":"committed"}}"#),
+        format!(r#"{{"upload_id":"{UPLOAD_ID}","status":"committed","retry_after_ms":0}}"#),
     );
     let completed = (
         "200 OK",
         format!(r#"{{"upload_id":"{UPLOAD_ID}","id":"earthquakes","status":"completed"}}"#),
     );
     let (server, base_url) = serve(vec![ok(), committed, completed]);
-    // Waits, the default: one status check, after the first 5s delay.
+    // Waits, the default: one status check, as soon as the server allows.
     let out = upload(&config, &base_url, &["--token", "sk.flag"]);
 
     assert!(

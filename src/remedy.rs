@@ -328,13 +328,19 @@ fn listing_command(op: &Operation, matches: &ArgMatches, username: Option<&str>)
         command.push_str(&word);
     }
 
-    // The account may have been typed rather than stored, so spell out the
-    // one the failed request used. Otherwise a caller who passed
-    // `--username` would be handed a command that lists someone else's.
-    if let Some(username) = username.filter(|_| takes_an_account(op)) {
-        command.push_str(&format!(" --username {}", shell_quoted(username)));
-    }
+    command.push_str(&account_flag(op, username));
     Some(command)
+}
+
+/// ` --username <name>` when `op` puts an account in its path. The account
+/// may have been typed rather than stored, so a suggested command spells out
+/// the one the failed request used; otherwise a caller who passed
+/// `--username` would be handed a command that reaches someone else's.
+pub(crate) fn account_flag(op: &Operation, username: Option<&str>) -> String {
+    username
+        .filter(|_| takes_an_account(op))
+        .map(|username| format!(" --username {}", shell_quoted(username)))
+        .unwrap_or_default()
 }
 
 fn not_found_fix(op: &Operation, matches: &ArgMatches) -> String {

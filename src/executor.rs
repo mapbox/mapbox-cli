@@ -481,7 +481,7 @@ fn dispatch(
                 // decides the exit, as it would have after a wait. A publish
                 // that started no job has no end to read.
                 if let Some((kind, _)) = waiting.filter(|(kind, _)| *kind != Waitable::Publish) {
-                    kind.ended(&json)?;
+                    kind.ended(&json, username)?;
                 }
             }
             Err(_) => output::emit_text_body(mode, &text)?,
@@ -1869,11 +1869,11 @@ impl Waitable {
     }
 
     /// The error a finished job or upload exits with, if it did not succeed.
-    fn ended(self, state: &serde_json::Value) -> Result<()> {
+    fn ended(self, state: &serde_json::Value, username: Option<&str>) -> Result<()> {
         let failure = match self {
             Waitable::Quote => None,
             Waitable::Publish | Waitable::Job => wait::job_failure(state),
-            Waitable::Upload => crate::datasources_upload::failure(state, None),
+            Waitable::Upload => crate::datasources_upload::failure(state, None, username),
         };
         failure.map_or(Ok(()), Err)
     }
@@ -1902,15 +1902,17 @@ impl Waiting<'_> {
         let op = self.op;
         let args = remedy::path_arguments(op, &op.path_template, self.matches)
             .map(|words| words.join(" "));
-        let command = |name: &str, extra: &str| {
+        let account = remedy::account_flag(op, self.caller.username);
+        // `more` is positional, so it goes before the flags.
+        let command = |name: &str, more: &str, wait: &str| {
             args.as_ref()
-                .map(|args| format!("mapbox {} {name} {args}{extra}", op.service))
+                .map(|args| format!("mapbox {} {name} {args}{more}{account}{wait}", op.service))
         };
         let id = |field: &str| first[field].as_str().unwrap_or_default().to_string();
         let (what, resume) = match kind {
             Waitable::Quote => (
                 format!("the quote for {}", args.as_deref().unwrap_or("the tileset")),
-                command("quote-publish", ""),
+                command("quote-publish", "", ""),
             ),
             Waitable::Publish => {
                 let job = id("jobId");
@@ -1921,13 +1923,16 @@ impl Waiting<'_> {
                 request.method = reqwest::Method::GET;
                 // `If-Match` belonged to the publish.
                 request.headers.clear();
-                let resume = command("get-job", &format!(" {} --wait", shell_value(&job)));
+                let resume = command("get-job", &format!(" {}", shell_value(&job)), " --wait");
                 (format!("job {job}"), resume)
             }
-            Waitable::Job => (format!("job {}", id("id")), command("get-job", " --wait")),
+            Waitable::Job => (
+                format!("job {}", id("id")),
+                command("get-job", "", " --wait"),
+            ),
             Waitable::Upload => (
                 format!("upload {}", id("upload_id")),
-                command("upload-status", " --wait"),
+                command("upload-status", "", " --wait"),
             ),
         };
 
@@ -1941,6 +1946,7 @@ impl Waiting<'_> {
             resume,
             already,
             summary: kind.summary(),
+            debug: request.debug,
         };
         let Caller {
             token,
@@ -1949,8 +1955,8 @@ impl Waiting<'_> {
         } = self.caller;
         let mut token = token.map(String::from);
         let state = follow.run(clock, &first, delay, |remaining| {
-            // A refresh can take a request of its own, and the deadline
-            // covers it too.
+            // A refresh can take a request of its own. Its time comes off
+            // what is left, though the deadline can't cut it short.
             let refreshing = std::time::Instant::now();
             if let Some(fresh) = refresh.and_then(|refresh| refresh()) {
                 token = Some(fresh);
@@ -1967,7 +1973,7 @@ impl Waiting<'_> {
                 Err(check) => check,
             }
         })?;
-        kind.ended(&state)
+        kind.ended(&state, username)
     }
 }
 
@@ -3725,7 +3731,7 @@ mod wait_tests {
         );
         assert_eq!(
             cli.next_actions.last().map(String::as_str),
-            Some("mapbox tilesets get-job trees job1 --wait")
+            Some("mapbox tilesets get-job trees job1 --username user --wait")
         );
     }
 
@@ -3777,7 +3783,7 @@ mod wait_tests {
         assert!(cli.message.contains("`processing`"), "{}", cli.message);
         assert_eq!(
             cli.next_actions,
-            ["mapbox tilesets get-job trees job1 --wait"]
+            ["mapbox tilesets get-job trees job1 --username user --wait"]
         );
         // Checks at 5s and 15s; the next would start at 35s.
         assert_eq!(server.join().expect("the server thread").len(), 3);
@@ -3943,7 +3949,7 @@ mod wait_tests {
                     );
                     assert_eq!(
                         cli.next_actions,
-                        ["mapbox datasources upload-status earthquakes up1"]
+                        ["mapbox datasources upload-status earthquakes up1 --username user"]
                     );
                 }
             }
@@ -3974,7 +3980,7 @@ mod wait_tests {
         assert_eq!(cli.code, crate::wait::TIMED_OUT);
         assert_eq!(
             cli.next_actions,
-            ["mapbox datasources upload-status earthquakes up1 --wait"]
+            ["mapbox datasources upload-status earthquakes up1 --username user --wait"]
         );
     }
 }

@@ -476,9 +476,9 @@ const WITHHELD_OPERATIONS: &[(&str, &str, &str)] = &[
     ("maps", "getLegacyTile", "legacy v1-v3 API is retired"),
     // The three steps of one upload, which only work in order and with the
     // upload id carried from the first to the others. A command each would
-    // leave that to the caller. They are meant to be sent together by one
-    // `datasources upload` command, which will read their request shape
-    // from this spec.
+    // leave that to the caller. `datasources upload` sends the first with
+    // the whole file, which needs neither of the others, with its request
+    // shape read from this spec.
     ("datasources", "initUploadV3", "a step of an upload"),
     ("datasources", "uploadChunkV3", "a step of an upload"),
     ("datasources", "commitUploadV3", "a step of an upload"),

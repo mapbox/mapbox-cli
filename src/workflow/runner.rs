@@ -402,7 +402,7 @@ fn catch_interrupt() {
         INTERRUPTED.store(true, Ordering::SeqCst);
         #[cfg(unix)]
         {
-            if is_terminal_foreground() {
+            if crate::output::style::terminal_foreground() {
                 return;
             }
             std::thread::sleep(FORWARD_AFTER);
@@ -420,15 +420,6 @@ fn catch_interrupt() {
             }
         }
     });
-}
-
-/// Whether this process's group is its terminal's foreground, the one a
-/// Ctrl-C reaches. No terminal, as in CI, is a no.
-#[cfg(unix)]
-fn is_terminal_foreground() -> bool {
-    use nix::unistd::{getpgrp, tcgetpgrp};
-    let foreground = tcgetpgrp(std::io::stdin()).or_else(|_| tcgetpgrp(std::io::stderr()));
-    foreground == Ok(getpgrp())
 }
 
 fn cancelled(when: &str) -> anyhow::Error {

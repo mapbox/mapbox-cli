@@ -13,9 +13,12 @@
 //! read from the datasources spec.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::{value_parser, Arg, ArgMatches, Command};
@@ -24,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::executor::{self, RunFlags};
 use crate::http::{self, Payload};
-use crate::output::{self, CliError, Mode};
+use crate::output::{self, style, CliError, Mode};
 use crate::remedy::{self, Remedy};
 use crate::spec::{Operation, ServiceSpec};
 
@@ -203,10 +206,10 @@ pub fn run(
                 mebibytes(size)
             ),
         )
-        .with_remedy(Remedy::default().with_fix(
-            "Nothing was sent. Split the file, or upload it in parts with the API's multipart \
-             upload, which this command doesn't send yet.",
-        ))
+        .with_remedy(Remedy::default().with_fix(&format!(
+            "Nothing was sent. Split it into files of up to {MAX_FILE_SIZE_MIB} MiB and upload \
+             each one: `append`, the default operation, adds each to the branch."
+        )))
         .into());
     }
 
@@ -256,15 +259,18 @@ pub fn run(
         mebibytes(size)
     ));
     let upload_query = [with_token(token.current(), &extra), upload_params].concat();
-    let answer = sender
-        .exchange(
-            "POST",
-            &upload_url,
-            &upload_query,
-            Some(file_body(path, size)?),
-            upload_budget(flags.timeout, size),
-        )
-        .map_err(|err| not_uploaded(err, id))?;
+    let sent = Arc::new(AtomicU64::new(0));
+    let body = file_body(path, size, Arc::clone(&sent))?;
+    let meter = Meter::start(sent, size);
+    let answer = sender.exchange(
+        "POST",
+        &upload_url,
+        &upload_query,
+        Some(body),
+        upload_budget(flags.timeout, size),
+    );
+    drop(meter);
+    let answer = answer.map_err(|err| not_uploaded(err, id))?;
     if !answer.is_success() {
         return Err(not_uploaded(sender.failure(steps.start, &answer), id));
     }
@@ -445,9 +451,122 @@ fn file_size(path: &Path) -> Result<u64> {
 
 /// Streamed rather than read into memory, and cut at `size`: the length the
 /// request declares.
-fn file_body(path: &Path, size: u64) -> Result<Body> {
+fn file_body(path: &Path, size: u64, sent: Arc<AtomicU64>) -> Result<Body> {
     let file = File::open(path).map_err(|e| unreadable(path, &e.to_string()))?;
-    Ok(Body::sized(file.take(size), size))
+    let inner = file.take(size);
+    Ok(Body::sized(Counting { inner, sent }, size))
+}
+
+/// Counts the bytes the request has read from the file. That is a little
+/// ahead of what the API has received, by whatever the connection buffers.
+struct Counting<R> {
+    inner: R,
+    sent: Arc<AtomicU64>,
+}
+
+impl<R: Read> Read for Counting<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.sent.fetch_add(read as u64, Ordering::Relaxed);
+        Ok(read)
+    }
+}
+
+const METER_TICK: Duration = Duration::from_millis(250);
+
+/// One stderr line, redrawn while the file is sent: how much has gone, then
+/// how long the API has been answering, since a large file is committed
+/// before the answer comes back. In a pipe or a log the `Uploading` line
+/// stands alone. Not under an agent either: one that runs commands on a
+/// terminal would read four redraws a second as output. Dropping it clears
+/// the line, so whatever follows starts on a clean one.
+struct Meter {
+    stop: Arc<AtomicBool>,
+    drawer: Option<JoinHandle<()>>,
+}
+
+impl Meter {
+    fn start(sent: Arc<AtomicU64>, total: u64) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let shown = style::redraws(std::io::stderr().is_terminal())
+            && crate::agent_detect::detect_agent().is_none();
+        let drawer = shown.then(|| {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || draw_meter(&sent, total, &stop))
+        });
+        Meter { stop, drawer }
+    }
+}
+
+impl Drop for Meter {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(drawer) = self.drawer.take() {
+            drawer.thread().unpark();
+            let _ = drawer.join();
+        }
+    }
+}
+
+fn draw_meter(sent: &AtomicU64, total: u64, stop: &AtomicBool) {
+    let started = Instant::now();
+    let mut all_sent_at = None;
+    let mut drawn = false;
+    loop {
+        // Waits a tick before the first line, so `--debug`'s request line
+        // is printed before the meter takes the line below it.
+        std::thread::park_timeout(METER_TICK);
+        // Checked every tick, so a job sent to the background with Ctrl-Z
+        // and `bg` stops drawing over the prompt, and `fg` brings it back.
+        let foreground = in_foreground();
+        if stop.load(Ordering::Relaxed) {
+            if drawn && foreground {
+                eprint!("\r\x1b[2K");
+            }
+            return;
+        }
+        let bytes = sent.load(Ordering::Relaxed);
+        if bytes >= total {
+            all_sent_at.get_or_insert_with(Instant::now);
+        }
+        drawn = foreground;
+        if foreground {
+            let waiting = all_sent_at.map(|at| at.elapsed());
+            eprint!(
+                "\r\x1b[2K  {}",
+                meter_line(bytes, total, started.elapsed(), waiting)
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+fn in_foreground() -> bool {
+    style::terminal_foreground()
+}
+
+/// Windows has no background jobs on a console to draw over.
+#[cfg(not(unix))]
+fn in_foreground() -> bool {
+    true
+}
+
+fn meter_line(sent: u64, total: u64, elapsed: Duration, waiting: Option<Duration>) -> String {
+    if let Some(waiting) = waiting {
+        return format!(
+            "Sent {}, waiting for the API ({}s)",
+            mebibytes(total),
+            waiting.as_secs()
+        );
+    }
+    let percent = sent * 100 / total.max(1);
+    let mut line = format!("{} of {}  {percent}%", mebibytes(sent), mebibytes(total));
+    // The first second is mostly buffers filling, so a rate there is noise.
+    if elapsed >= Duration::from_secs(1) {
+        let rate = sent as f64 / MIB as f64 / elapsed.as_secs_f64();
+        line.push_str(&format!("  {rate:.1} MiB/s"));
+    }
+    line
 }
 
 /// Worded and coded as the generated commands' `--file` errors are.
@@ -980,6 +1099,11 @@ mod tests {
 
         assert_eq!(cli.code, FILE_TOO_LARGE);
         assert!(cli.message.contains("over the 300 MiB"), "{}", cli.message);
+        let fix = cli.fix.unwrap_or_default();
+        assert!(
+            fix.contains("Split it") && fix.contains("`append`"),
+            "{fix}"
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -1269,5 +1393,41 @@ mod tests {
         );
         let asked = Duration::from_secs(30);
         assert_eq!(upload_budget(Some(asked), MAX_FILE_SIZE_MIB * MIB), asked);
+    }
+
+    #[test]
+    fn the_meter_shows_the_share_sent_then_the_wait_for_the_api() {
+        let total = 200 * MIB;
+        assert_eq!(
+            meter_line(50 * MIB, total, Duration::from_millis(500), None),
+            "50.0 MiB of 200.0 MiB  25%"
+        );
+        assert_eq!(
+            meter_line(50 * MIB, total, Duration::from_secs(10), None),
+            "50.0 MiB of 200.0 MiB  25%  5.0 MiB/s"
+        );
+        assert_eq!(
+            meter_line(
+                total,
+                total,
+                Duration::from_secs(40),
+                Some(Duration::from_secs(3))
+            ),
+            "Sent 200.0 MiB, waiting for the API (3s)"
+        );
+    }
+
+    #[test]
+    fn the_body_counts_what_the_request_reads() {
+        let sent = Arc::new(AtomicU64::new(0));
+        let mut body = Counting {
+            inner: &b"0123456789"[..],
+            sent: Arc::clone(&sent),
+        };
+        let mut chunk = [0; 4];
+        body.read_exact(&mut chunk).unwrap();
+        assert_eq!(sent.load(Ordering::Relaxed), 4);
+        std::io::copy(&mut body, &mut std::io::sink()).unwrap();
+        assert_eq!(sent.load(Ordering::Relaxed), 10);
     }
 }

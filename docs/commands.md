@@ -1303,6 +1303,21 @@ to 300 MiB are accepted; a larger one fails with `file_too_large` before
 anything is sent. The limit will rise once the command can send a
 multipart upload, with no change to its arguments or output.
 
+The datasource itself has no such limit, so larger data can go up in
+pieces of up to 300 MiB:
+
+- Split it between features. Line-delimited GeoJSON splits at any line
+  break; a GeoJSON `FeatureCollection` has to become several, each whole.
+  Compress each piece on its own.
+- Upload each piece. `append`, the default operation, adds it to the
+  branch. To replace the data, upload the first with
+  `--operation overwrite`.
+- Each upload moves the branch to a new version, so until the last one is
+  in, the branch holds part of the data.
+- `append` doesn't skip features already there. If a piece fails, check
+  which ones the branch has with `get` and `get-version` before sending
+  any again.
+
 An upload the API refuses with a `4xx`, such as a `422` for a format it
 can't ingest, ingested nothing. One that times out, loses its connection,
 or gets a `5xx` or `409` may still have been committed, and without its
@@ -1355,6 +1370,10 @@ datasource was created if it was:
 Created datasource earthquakes.
 Uploading earthquakes.geojson (0.3 MiB)
 ```
+
+On a terminal, a line below it is redrawn with how much has been sent, then
+how long the API has been committing it, and cleared when the answer comes.
+Not when the command runs in the background or under an AI coding agent.
 
 The upload's state goes to stdout. The API's documented response, which
 `-o text` renders as a field list:

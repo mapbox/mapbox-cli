@@ -119,6 +119,17 @@ pub fn redraws(stream_is_terminal: bool) -> bool {
     stream_is_terminal && env_value("TERM").as_deref() != Some("dumb") && console_renders_ansi()
 }
 
+/// Whether this process's group is its terminal's foreground: the one a
+/// Ctrl-C reaches, and the only one that should redraw a line, since a job
+/// sent to the background with `&` would draw over the prompt. No terminal,
+/// as in CI, is a no.
+#[cfg(unix)]
+pub fn terminal_foreground() -> bool {
+    use nix::unistd::{getpgrp, tcgetpgrp};
+    let foreground = tcgetpgrp(std::io::stdin()).or_else(|_| tcgetpgrp(std::io::stderr()));
+    foreground == Ok(getpgrp())
+}
+
 /// A variable's value, treating an empty one as unset — `NO_COLOR=` is how a
 /// shell clears it, not a request for no color.
 fn env_value(name: &str) -> Option<String> {

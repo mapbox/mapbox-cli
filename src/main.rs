@@ -428,11 +428,11 @@ fn build_operation_command(op: &spec::Operation) -> Command {
                             .to_string(),
                     }),
             );
-            if let (None, Some(schema)) = (text_body, &body.json_schema) {
+            if let Some((schema, example)) = body.data_schema() {
                 let header = *output::theme::styles().get_header();
                 cmd = cmd.after_help(body_help::section(
                     schema,
-                    body.example.as_ref(),
+                    example,
                     header,
                     help_layout::page_width(),
                 ));

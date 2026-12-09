@@ -346,12 +346,14 @@ pub struct RequestBody {
     pub json_fields: Vec<String>,
     /// The JSON body's schema with the spec's local `$ref`s inlined, so
     /// `--help` and `--schema` can show it without the rest of the spec.
-    /// `None` when the body is not JSON.
+    /// `None` when the spec declares no JSON schema. Read it through
+    /// [`RequestBody::data_schema`].
     pub json_schema: Option<Value>,
     /// The spec's example JSON body: the first one, where it gives several.
     pub example: Option<BodyExample>,
 }
 
+/// One of a spec's example request bodies, with its title when it has one.
 #[derive(Debug, Clone)]
 pub struct BodyExample {
     pub summary: Option<String>,
@@ -397,6 +399,16 @@ impl RequestBody {
     pub fn is_multipart(&self) -> bool {
         self.file_content_type()
             .is_some_and(|ct| essence(ct) == MULTIPART)
+    }
+
+    /// The schema and example that describe `--data`, for `--help` and
+    /// `--schema`. `None` for a text body, which `--data` sends as is, even
+    /// where the spec also declares JSON.
+    pub fn data_schema(&self) -> Option<(&Value, Option<&BodyExample>)> {
+        if self.text_content_type().is_some() {
+            return None;
+        }
+        Some((self.json_schema.as_ref()?, self.example.as_ref()))
     }
 
     /// The media type for a body that's typed text, not a file.
@@ -2632,6 +2644,87 @@ paths:
         };
         assert_eq!(body("example: { from: media }").as_deref(), Some("media"));
         assert_eq!(body("").as_deref(), Some("schema"));
+        // An `externalValue` has nothing to show, so the schema's example
+        // stands in.
+        assert_eq!(
+            body("examples: { a: { externalValue: 'https://example.com/a.json' } }").as_deref(),
+            Some("schema")
+        );
+    }
+
+    #[test]
+    fn a_ref_that_does_not_resolve_is_kept() {
+        let svc = service(
+            r##"
+openapi: 3.0.0
+info: { title: T }
+paths:
+  /thing:
+    post:
+      operationId: doThing
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Missing'
+              description: Gone.
+"##,
+        );
+        let body = operation(&svc, "do-thing").body.as_ref().expect("body");
+        let schema = body.json_schema.as_ref().expect("schema");
+        assert_eq!(
+            schema["$ref"].as_str(),
+            Some("#/components/schemas/Missing")
+        );
+        assert_eq!(schema["description"].as_str(), Some("Gone."));
+    }
+
+    /// The help and `--schema` show a body silently as `$ref` names or with
+    /// no example when a spec update breaks one, so the bundled specs are
+    /// held to it here instead.
+    #[test]
+    fn every_bundled_body_schema_is_whole_and_its_example_is_json() {
+        fn refs(value: &Value, out: &mut Vec<String>) {
+            match value {
+                Value::Mapping(map) => {
+                    if let Some(reference) = map.get("$ref").and_then(Value::as_str) {
+                        out.push(reference.to_string());
+                    }
+                    map.values().for_each(|entry| refs(entry, out));
+                }
+                Value::Sequence(items) => items.iter().for_each(|item| refs(item, out)),
+                _ => {}
+            }
+        }
+
+        let mut checked = 0;
+        for svc in effective_services().expect("the bundled specs parse") {
+            for op in &svc.operations {
+                let Some((schema, example)) = op.body.as_ref().and_then(|b| b.data_schema()) else {
+                    continue;
+                };
+                let mut left = vec![];
+                refs(schema, &mut left);
+                // A recursive schema would legitimately leave one; allow it
+                // here by name if a spec ever adds one.
+                assert!(
+                    left.is_empty(),
+                    "{} {}: `$ref` left in the body schema: {left:?}",
+                    svc.name,
+                    op.command_name()
+                );
+                if let Some(example) = example {
+                    assert!(
+                        serde_json::to_string(&example.value).is_ok(),
+                        "{} {}: the example is not JSON",
+                        svc.name,
+                        op.command_name()
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 10, "only {checked} body schemas checked");
     }
 
     /// `deprecated: true` is the one thing a spec can say about an

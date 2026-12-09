@@ -539,7 +539,8 @@ pub fn help_requested(argv: &[std::ffi::OsString]) -> bool {
 /// the tree `build_app` returned. Backticks go too — in a terminal they are
 /// noise, not markup.
 pub fn for_parsing(app: Command) -> Command {
-    let footer = global_options_footer(&app);
+    let footer = global_options_footer(&app, "");
+    let footer_after_section = global_options_footer(&app, "\n");
     app.mut_args(|arg| {
         let arg = plain_arg_help(arg);
         if arg.is_global_set() {
@@ -548,22 +549,26 @@ pub fn for_parsing(app: Command) -> Command {
             arg
         }
     })
-    .mut_subcommands(|cmd| compact(cmd, &footer))
+    .mut_subcommands(|cmd| compact(cmd, &footer, &footer_after_section))
 }
 
 /// One line closing a subcommand's help, standing in for the global
 /// options. Phrased like the top-level page's closing line, and like
 /// kubectl's pointer to its global options.
-fn global_options_footer(app: &Command) -> StyledStr {
+///
+/// `lead` goes inside the styled text, for the blank line above the footer
+/// when a command's own section precedes it: see the same note in
+/// [`crate::body_help::section`].
+fn global_options_footer(app: &Command, lead: &str) -> StyledStr {
     let styles = app.get_styles();
     let (lit, muted) = (*styles.get_literal(), *styles.get_context());
     StyledStr::from(format!(
-        "{muted}Run{muted:#} {lit}mapbox --help{lit:#} \
+        "{muted}{lead}Run{muted:#} {lit}mapbox --help{lit:#} \
          {muted}for the global options, which apply to every command.{muted:#}"
     ))
 }
 
-fn compact(cmd: Command, footer: &StyledStr) -> Command {
+fn compact(cmd: Command, footer: &StyledStr, footer_after_section: &StyledStr) -> Command {
     let long = cmd
         .get_long_about()
         .map(|text| without_backticks(&text.to_string()));
@@ -573,12 +578,12 @@ fn compact(cmd: Command, footer: &StyledStr) -> Command {
     // A command's own closing section — the request body for one that takes
     // `--data` — stays, above the footer.
     let after = match cmd.get_after_help() {
-        Some(own) => StyledStr::from(format!("{}\n\n{}", own.ansi(), footer.ansi())),
+        Some(own) => StyledStr::from(format!("{}\n{}", own.ansi(), footer_after_section.ansi())),
         None => footer.clone(),
     };
     let mut cmd = cmd
         .mut_args(plain_arg_help)
-        .mut_subcommands(|sub| compact(sub, footer))
+        .mut_subcommands(|sub| compact(sub, footer, footer_after_section))
         .after_help(after);
     if let Some(about) = about {
         cmd = cmd.about(about);
@@ -735,6 +740,22 @@ mod tests {
         let footer = help.find("Run mapbox --help for the global").expect(&help);
         assert!(body < example && example < footer, "{help}");
         assert!(help.contains("\n    layers "), "{help}");
+    }
+
+    /// clap re-wraps `after_help` per styled piece; a plain piece ending in a
+    /// blank line used to turn each break in the next one into a blank line.
+    #[test]
+    fn a_narrow_terminal_wraps_the_body_section_without_blank_lines() {
+        let mut cmd = for_parsing(app());
+        for name in ["tilesets", "create"] {
+            cmd = cmd.find_subcommand(name).expect("command exists").clone();
+        }
+        let help = cmd.term_width(45).render_help().to_string();
+        for heading in ["Example (", "Run mapbox"] {
+            let at = help.find(heading).expect(&help);
+            let next = help[at..].lines().nth(1).unwrap_or_default();
+            assert!(!next.is_empty(), "blank line inside `{heading}`:\n{help}");
+        }
     }
 
     #[test]

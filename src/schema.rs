@@ -836,14 +836,11 @@ fn body_arguments(
     let mut out = vec![];
 
     if takes_data {
-        // Only a JSON body: a text one has no schema worth the name.
-        let json = text.is_none();
+        let described = body.data_schema();
         out.push(Argument {
-            body_schema: body.json_schema.clone().filter(|_| json),
-            example: body
-                .example
-                .as_ref()
-                .filter(|_| json)
+            body_schema: described.map(|(schema, _)| schema.clone()),
+            example: described
+                .and_then(|(_, example)| example)
                 .map(|example| example.value.clone()),
             flag: Some("--data".to_string()),
             short: Some("-d".to_string()),

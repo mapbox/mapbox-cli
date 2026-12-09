@@ -1,11 +1,12 @@
 //! A JSON request body's schema as `--help` text, for the commands that take
 //! `--data`.
 //!
-//! One line per field — its type, whether it is required, and the limits the
-//! API checks — indented to show nesting, then the spec's example. Field
-//! descriptions are left to `--schema`, which carries the whole JSON Schema:
-//! a sentence per field outgrew the rest of the page, and clap wraps a long
-//! line without the indent that shows which object a field belongs to.
+//! One line per field — its type, whether it is required, and its length,
+//! range and size limits — indented to show nesting, then the spec's
+//! example. Descriptions and patterns are left to `--schema`, which carries
+//! the whole JSON Schema: a sentence per field outgrew the rest of the page,
+//! and clap wraps a long line without the indent that shows which object a
+//! field belongs to.
 //!
 //! The schema arrives as YAML rather than JSON so fields list in the spec's
 //! order; `serde_json::Value` sorts them.
@@ -21,6 +22,9 @@ const MAX_DEPTH: usize = 6;
 
 /// Wider names push their own type out of line rather than every row's.
 const MAX_NAME_COLUMN: usize = 24;
+
+/// In a terminal too narrow for this, clap's own wrapping takes over.
+const MIN_DETAIL_WIDTH: usize = 20;
 
 /// The `Request body` section, and `Example` when the spec has one.
 ///
@@ -48,7 +52,7 @@ pub fn section(
     let column = rows
         .iter()
         .map(Row::width)
-        .filter(|width| *width <= MAX_NAME_COLUMN)
+        .filter(|name_width| *name_width <= MAX_NAME_COLUMN)
         .max()
         .unwrap_or(0);
     let mut out = format!("{header}Request body (--data):{header:#}\n");
@@ -59,24 +63,32 @@ pub fn section(
         } else {
             format!("  {name:column$}  ")
         };
-        let indent = " ".repeat(lead.chars().count());
-        for (i, line) in wrap(&row.detail, width.saturating_sub(indent.len() + 1).max(20))
-            .iter()
-            .enumerate()
-        {
+        let lead_width = lead.chars().count();
+        let indent = " ".repeat(lead_width);
+        let detail_width = width.saturating_sub(lead_width + 1).max(MIN_DETAIL_WIDTH);
+        for (i, line) in wrap(&row.detail, detail_width).iter().enumerate() {
             let line = format!("{}{line}", if i == 0 { &lead } else { &indent });
             out.push_str(line.trim_end());
             out.push('\n');
         }
     }
 
-    if let Some(example) = example {
+    // An example JSON cannot hold (a mapping with a non-string key) is left
+    // out rather than shown as a title with nothing under it.
+    let example = example.and_then(|example| {
+        let json = serde_json::to_string_pretty(&example.value).ok()?;
+        Some((example, json))
+    });
+    if let Some((example, json)) = example {
         let title = match &example.summary {
             Some(summary) => format!("Example ({summary}):"),
             None => "Example:".to_string(),
         };
-        out.push_str(&format!("\n{header}{title}{header:#}\n"));
-        let json = serde_json::to_string_pretty(&example.value).unwrap_or_default();
+        // The blank line goes inside the styled title: clap 4.6 re-wraps
+        // `after_help` one styled piece at a time, and a plain piece ending
+        // in a blank line turns each break it adds to the next piece into
+        // another blank line.
+        out.push_str(&format!("{header}\n{title}{header:#}\n"));
         for line in json.lines() {
             out.push_str(&format!("  {line}\n"));
         }
@@ -117,15 +129,18 @@ impl Row {
 }
 
 /// The rows under `schema`: its properties, or the entries of a map, or the
-/// same for the items of an array.
+/// same for the items of an array, however deeply nested.
 fn children(schema: &Value, depth: usize, rows: &mut Vec<Row>) {
     if depth > MAX_DEPTH {
         return;
     }
-    let target = match schema.get("items") {
-        Some(items) if is_type(schema, "array") => flatten(items),
-        _ => schema.clone(),
-    };
+    let mut target = schema.clone();
+    loop {
+        target = match target.get("items") {
+            Some(items) if type_names(&target).contains(&"array") => flatten(items),
+            _ => break,
+        };
+    }
     let required: Vec<&str> = target
         .get("required")
         .and_then(Value::as_sequence)
@@ -191,7 +206,8 @@ fn details(schema: &Value, required: bool) -> String {
     out.join(", ")
 }
 
-/// `string`, `string or null`, `array of object`, `public | private`.
+/// `string`, `string or null`, `array of object`, `public | private`,
+/// `(integer, 0 to 30) or object`.
 fn kind(schema: &Value) -> String {
     if let Some(values) = schema.get("enum").and_then(Value::as_sequence) {
         return values.iter().map(scalar).collect::<Vec<_>>().join(" | ");
@@ -203,20 +219,29 @@ fn kind(schema: &Value) -> String {
     {
         return alternatives
             .iter()
-            .map(|alternative| kind(&flatten(alternative)))
+            .map(|alternative| {
+                let detail = details(&flatten(alternative), false);
+                if detail.contains(", ") {
+                    format!("({detail})")
+                } else {
+                    detail
+                }
+            })
             .collect::<Vec<_>>()
             .join(" or ");
     }
-    let types: Vec<&str> = match schema.get("type") {
-        Some(Value::String(name)) => vec![name.as_str()],
-        Some(Value::Sequence(names)) => names.iter().filter_map(Value::as_str).collect(),
-        _ if has_children(schema) => vec!["object"],
-        // A `$ref` still here is one that refers to itself further up.
-        _ => match schema.get("$ref").and_then(Value::as_str) {
-            Some(reference) => vec![reference.rsplit('/').next().unwrap_or(reference)],
-            None => vec!["any"],
-        },
-    };
+    let mut types = type_names(schema);
+    if types.is_empty() {
+        types = if has_children(schema) {
+            vec!["object"]
+        } else {
+            // A `$ref` still here is one that refers to itself further up.
+            match schema.get("$ref").and_then(Value::as_str) {
+                Some(reference) => vec![reference.rsplit('/').next().unwrap_or(reference)],
+                None => vec!["any"],
+            }
+        };
+    }
     types
         .iter()
         .map(|name| match (*name, schema.get("items")) {
@@ -285,11 +310,12 @@ fn merge(into: &mut Mapping, key: Value, value: Value) {
     }
 }
 
-fn is_type(schema: &Value, name: &str) -> bool {
+/// `type` as a list: JSON Schema allows one name or several.
+fn type_names(schema: &Value) -> Vec<&str> {
     match schema.get("type") {
-        Some(Value::String(found)) => found == name,
-        Some(Value::Sequence(found)) => found.iter().any(|found| found.as_str() == Some(name)),
-        _ => false,
+        Some(Value::String(name)) => vec![name.as_str()],
+        Some(Value::Sequence(names)) => names.iter().filter_map(Value::as_str).collect(),
+        _ => vec![],
     }
 }
 
@@ -384,22 +410,72 @@ Request body (--data):
     #[test]
     fn a_long_line_wraps_under_its_own_column() {
         let values: Vec<String> = (0..30).map(|i| format!("value{i}")).collect();
+        let schema = format!(
+            "{{type: object, properties: {{kind: {{enum: [{}]}}}}}}",
+            values.join(", ")
+        );
+        let schema: Value = serde_yaml::from_str(&schema).unwrap();
+        for width in [100, 40] {
+            let text = section(&schema, None, Style::new(), width);
+            let lines: Vec<&str> = text.lines().skip(1).take_while(|l| !l.is_empty()).collect();
+            assert!(lines.len() > 1, "{text}");
+            for line in &lines {
+                assert!(line.len() < width, "{line}");
+            }
+            for line in &lines[1..] {
+                let indent = line.len() - line.trim_start().len();
+                assert_eq!(indent, "  kind  ".len(), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_terminal_too_narrow_for_the_column_still_renders() {
+        let text = section(
+            &serde_yaml::from_str("{properties: {kind: {enum: [a, b, c, d, e, f, g, h, i]}}}")
+                .unwrap(),
+            None,
+            Style::new(),
+            5,
+        );
+        assert!(text.contains("\n  kind  a | b | c"), "{text}");
+    }
+
+    #[test]
+    fn nested_arrays_list_their_innermost_fields() {
         let text = plain(
-            &format!(
-                "{{type: object, properties: {{kind: {{enum: [{}]}}}}}}",
-                values.join(", ")
-            ),
+            "{type: array, items: {type: array, items: {properties: {x: {type: number}}}}}",
             None,
         );
-        let lines: Vec<&str> = text.lines().skip(1).take_while(|l| !l.is_empty()).collect();
-        assert!(lines.len() > 1, "{text}");
-        for line in &lines {
-            assert!(line.len() <= WIDTH, "{line}");
-        }
-        for line in &lines[1..] {
-            let indent = line.len() - line.trim_start().len();
-            assert_eq!(indent, "  kind  ".len(), "{line}");
-        }
+        assert!(
+            text.contains("  array of array of object\n    x  number\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn each_alternative_keeps_its_limits() {
+        let text = plain(
+            "{properties: {zoom: {anyOf: [{type: integer, minimum: 0, maximum: 30}, \
+             {type: object}]}}}",
+            None,
+        );
+        assert!(
+            text.contains("  zoom  (integer, 0 to 30) or object\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_example_json_cannot_hold_is_left_out() {
+        let example = BodyExample {
+            summary: None,
+            // A sequence as a key: JSON keys are strings, and serde_json
+            // turns only numbers and booleans into one.
+            value: serde_yaml::from_str("? [a, b]\n: ok").unwrap(),
+        };
+        let text = plain("{properties: {a: {type: string}}}", Some(example));
+        assert!(!text.contains("Example"), "{text}");
     }
 
     #[test]

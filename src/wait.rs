@@ -12,7 +12,9 @@
 //! exits non-zero; the server's work carries on.
 
 use std::cell::RefCell;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -38,6 +40,9 @@ const LONGEST_DELAY: Duration = Duration::from_secs(60);
 const SHORTEST_SERVER_DELAY: Duration = Duration::from_millis(250);
 const MOST_JITTER: f64 = 0.2;
 pub const ERRORS_IN_A_ROW: u32 = 5;
+/// How long before the deadline the last check goes out, so it has time to
+/// be answered. A status check is a small GET.
+const LAST_CHECK: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Default {
@@ -236,17 +241,25 @@ pub fn poll(
     let deadline = clock.now() + limit;
     let mut cycles = 0u32;
     let mut errors = 0u32;
+    let mut last = false;
     loop {
         let now = clock.now();
-        if now >= deadline {
+        if now >= deadline || last {
             return Ok(Outcome::TimedOut);
         }
-        let wait = next_delay(delay, cycles, clock.jitter());
+        let mut wait = next_delay(delay, cycles, clock.jitter());
         cycles = cycles.saturating_add(1);
-        // A check that could not start before the deadline is not sent.
         if now + wait >= deadline {
-            clock.sleep(deadline - now);
-            return Ok(Outcome::TimedOut);
+            // A server's delay is honored even at the cost of the last check.
+            if delay.is_some() {
+                clock.sleep(deadline - now);
+                return Ok(Outcome::TimedOut);
+            }
+            // Otherwise one more check goes out in time to be answered, so
+            // work that ends in the last minute isn't reported as a timeout,
+            // and a limit under the first delay still checks once.
+            wait = (deadline - now).saturating_sub(LAST_CHECK);
+            last = true;
         }
         clock.sleep(wait);
         let now = clock.now();
@@ -312,9 +325,8 @@ pub struct Follow<'a> {
 
 impl Follow<'_> {
     /// Waits on work `first` said was pending, then prints and returns its
-    /// final state. Under `json` every state goes to stdout as its own line,
-    /// `first` included; under `text`, progress goes to stderr and only the
-    /// final state to stdout.
+    /// final state. Progress goes to stderr and only the final state to
+    /// stdout, so `-o json` stays one document however many checks it took.
     pub fn run(
         &self,
         clock: &dyn Clock,
@@ -325,7 +337,7 @@ impl Follow<'_> {
         let color = style::enabled(std::io::stderr().is_terminal());
         // Without a stage to show, the command's own answer may still say
         // something a person should see, such as how a publish is billed.
-        if !self.mode.is_json() && (self.summary)(first).is_none() {
+        if (self.summary)(first).is_none() {
             if let Some(message) = first["message"].as_str() {
                 output::progress(message);
             }
@@ -348,17 +360,10 @@ impl Follow<'_> {
             inner: clock,
             live: live.as_ref(),
         };
-        let mut last_line = None;
         let mut last_summary = None;
         let mut seen = |state: &Value| -> Result<()> {
             let summary = (self.summary)(state);
-            if self.mode.is_json() {
-                let line = serde_json::to_string(state)?;
-                if last_line.as_ref() != Some(&line) {
-                    output::emit(Mode::Json { pretty: false }, "", state.clone())?;
-                    last_line = Some(line);
-                }
-            } else if summary.is_some() && summary != last_summary {
+            if summary.is_some() && summary != last_summary {
                 let summary = summary.as_deref().unwrap_or_default();
                 let now = clock.now();
                 if let Some(live) = &live {
@@ -372,7 +377,7 @@ impl Follow<'_> {
                     color,
                 ));
             }
-            // Kept in both modes: the timeout says where things stood.
+            // The timeout says where things stood.
             if summary.is_some() {
                 last_summary = summary;
             }
@@ -385,22 +390,21 @@ impl Follow<'_> {
         }
         match outcome.map_err(|error| self.interrupted(error))? {
             Outcome::Done(state) => {
-                if self.mode.is_json() {
-                    output::emit(Mode::Json { pretty: false }, "", state.clone())?;
+                // The last step says how long the whole wait took and how it
+                // ended, even when its state reads the same as the one before.
+                let step = if (self.failed)(&state) {
+                    Step::Failed
                 } else {
-                    // The last step says how long the whole wait took and
-                    // how it ended, even when its state reads the same as
-                    // the one before.
-                    let step = if (self.failed)(&state) {
-                        Step::Failed
-                    } else {
-                        Step::Succeeded
-                    };
-                    let summary = (self.summary)(&state).unwrap_or_else(|| "done".into());
-                    let at = clock.now().saturating_duration_since(started);
-                    output::progress(&timeline_line(at, step, &summary, color));
-                    // Sets the result apart from the progress above it.
-                    output::progress("");
+                    Step::Succeeded
+                };
+                let summary = (self.summary)(&state).unwrap_or_else(|| "done".into());
+                let at = clock.now().saturating_duration_since(started);
+                output::progress(&timeline_line(at, step, &summary, color));
+                // Sets the result apart from the progress above it.
+                output::progress("");
+                if self.mode.is_json() {
+                    output::emit_value(self.mode, &state, None, Some(self.service), None)?;
+                } else {
                     let (shown, left_out) = glance(&state);
                     let note = (!left_out.is_empty()).then(|| {
                         let names: Vec<String> =
@@ -570,18 +574,19 @@ fn timeline_line(at: Duration, step: Step, summary: &str, color: bool) -> String
 }
 
 /// The line redrawn below the timeline: how long the current state has
-/// lasted, and when the next check goes out (`None` while one is in flight).
-fn live_line(frame: &str, summary: &str, lasted: Duration, next: Option<Duration>) -> String {
+/// lasted, and when the next check goes out. Cleared while a check is in
+/// flight.
+fn live_line(frame: &str, summary: &str, lasted: Duration, next: Duration) -> String {
     let state = if summary.is_empty() {
         "waiting"
     } else {
         summary
     };
-    let next = match next {
-        Some(next) => format!("next check in {}s", next.as_secs_f64().ceil() as u64),
-        None => "checking".to_string(),
-    };
-    format!("{frame} {state} for {} · {next}", elapsed(lasted))
+    format!(
+        "{frame} {state} for {} · next check in {}s",
+        elapsed(lasted),
+        next.as_secs_f64().ceil() as u64
+    )
 }
 
 /// Whole seconds: `3s`, `2m 05s`, `1h 02m`. Checks are seconds apart, so a
@@ -599,9 +604,38 @@ fn elapsed(duration: Duration) -> String {
 /// still change once a second.
 const TICK: Duration = Duration::from_millis(80);
 
+/// Whether a live line is on screen, for the Ctrl-C handler, which runs on
+/// its own thread and outlives any one [`Live`].
+static DRAWN: AtomicBool = AtomicBool::new(false);
+const CLEAR_LINE: &str = "\r\x1b[2K";
+
+/// Ctrl-C would otherwise end the process with the line still drawn and the
+/// prompt landing after it, since nothing unwinds to drop [`Live`].
+fn clear_on_interrupt() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        // Without the handler Ctrl-C keeps its default; only the line stays.
+        let _ = ctrlc::set_handler(|| {
+            // Held until exit, so the waiting thread can't draw it again.
+            let mut stderr = std::io::stderr().lock();
+            interrupted(&DRAWN, &mut stderr);
+            // What a shell reports for a process Ctrl-C ended.
+            std::process::exit(130);
+        });
+    });
+}
+
+fn interrupted(drawn: &AtomicBool, out: &mut dyn Write) {
+    if drawn.swap(false, Ordering::SeqCst) {
+        let _ = out.write_all(CLEAR_LINE.as_bytes());
+    }
+    let _ = out.flush();
+}
+
 /// The line a person at a terminal watches during a wait. Not drawn under an
 /// agent, which would read every redraw as output, nor on a
-/// stream that can't redraw a line in place. Dropping it clears the line.
+/// stream that can't redraw a line in place. Dropping it clears the line, and
+/// so does Ctrl-C.
 struct Live {
     color: bool,
     shown: RefCell<Shown>,
@@ -618,9 +652,12 @@ struct Shown {
 impl Live {
     fn for_stderr() -> Option<Live> {
         let terminal = std::io::stderr().is_terminal();
-        (style::redraws(terminal) && crate::agent_detect::detect_agent().is_none()).then(|| Live {
-            color: style::enabled(terminal),
-            shown: RefCell::default(),
+        (style::redraws(terminal) && crate::agent_detect::detect_agent().is_none()).then(|| {
+            clear_on_interrupt();
+            Live {
+                color: style::enabled(terminal),
+                shown: RefCell::default(),
+            }
         })
     }
 
@@ -630,7 +667,7 @@ impl Live {
         shown.since = Some(at);
     }
 
-    fn draw(&self, now: Instant, next_check: Option<Instant>) {
+    fn draw(&self, now: Instant, next_check: Instant) {
         // A wait sent to the background with Ctrl-Z and `bg` must not draw
         // over the prompt.
         if !crate::datasources_upload::in_foreground() {
@@ -642,10 +679,13 @@ impl Live {
             .since
             .map(|since| now.saturating_duration_since(since))
             .unwrap_or_default();
-        let next = next_check.map(|at| at.saturating_duration_since(now));
+        let next = next_check.saturating_duration_since(now);
         let line = live_line(FRAMES[shown.frame], &shown.summary, lasted, next);
+        // Set first: a Ctrl-C between the two then clears a line that may
+        // not be there yet, which is harmless, rather than missing one.
+        DRAWN.store(true, Ordering::SeqCst);
         eprint!(
-            "\r\x1b[2K  {}",
+            "{CLEAR_LINE}  {}",
             style::paint(&line, &style::muted(), self.color)
         );
         shown.drawn = true;
@@ -654,8 +694,9 @@ impl Live {
     fn clear(&self) {
         let mut shown = self.shown.borrow_mut();
         if shown.drawn {
-            eprint!("\r\x1b[2K");
+            eprint!("{CLEAR_LINE}");
             shown.drawn = false;
+            DRAWN.store(false, Ordering::SeqCst);
         }
     }
 }
@@ -693,10 +734,12 @@ impl Clock for Watched<'_> {
             if now >= end {
                 break;
             }
-            live.draw(now, Some(end));
+            live.draw(now, end);
             self.inner.sleep((end - now).min(TICK));
         }
-        live.draw(self.inner.now(), None);
+        // A check follows, and what it prints, such as a failed token
+        // refresh's warning, must not land in the middle of the line.
+        live.clear();
     }
 }
 
@@ -873,12 +916,60 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn no_check_is_sent_that_could_not_start_before_the_deadline() {
+    fn the_last_check_goes_out_before_the_deadline_rather_than_not_at_all() {
         let clock = FakeClock::new(0.0);
-        // 5 + 10 = 15s; the next check would start at 35s, past 30s.
-        let (outcome, asked) = run(&clock, secs(30), vec![pending(), pending()]);
+        // 5 + 10 = 15s; the next would start at 35s, past 30s, so it goes
+        // out at 20s, leaving it 10s to be answered.
+        let (outcome, asked) = run(&clock, secs(30), vec![pending(), pending(), pending()]);
         assert!(matches!(outcome, Outcome::TimedOut));
-        assert_eq!(asked, 2);
+        assert_eq!(asked, 3);
+        assert_eq!(*clock.slept.borrow(), [secs(5), secs(10), secs(5)]);
+    }
+
+    #[test]
+    fn work_that_ends_by_the_last_check_is_done_not_timed_out() {
+        let clock = FakeClock::new(0.0);
+        let (outcome, asked) = run(
+            &clock,
+            secs(30),
+            vec![pending(), pending(), Check::Done(Value::Null)],
+        );
+        assert!(matches!(outcome, Outcome::Done(_)));
+        assert_eq!(asked, 3);
+    }
+
+    #[test]
+    fn a_limit_under_the_first_delay_still_checks_once() {
+        let clock = FakeClock::new(0.0);
+        let mut given = None;
+        let outcome = poll(
+            &clock,
+            secs(4),
+            None,
+            |remaining| {
+                given = Some(remaining);
+                pending()
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(matches!(outcome, Outcome::TimedOut));
+        assert_eq!(given, Some(secs(4)));
+        assert_eq!(clock.elapsed(), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_server_delay_past_the_deadline_is_not_cut_short_for_a_last_check() {
+        let clock = FakeClock::new(0.0);
+        let outcome = poll(
+            &clock,
+            secs(30),
+            Some(secs(45)),
+            |_| panic!("checked before the server's delay"),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(matches!(outcome, Outcome::TimedOut));
         assert_eq!(clock.elapsed(), secs(30));
     }
 
@@ -1014,22 +1105,26 @@ pub(crate) mod tests {
     #[test]
     fn the_live_line_counts_down_to_the_next_check() {
         assert_eq!(
-            live_line(
-                "⠋",
-                "processing",
-                secs(130),
-                Some(Duration::from_millis(7200))
-            ),
+            live_line("⠋", "processing", secs(130), Duration::from_millis(7200)),
             "⠋ processing for 2m 10s · next check in 8s"
         );
         assert_eq!(
-            live_line("⠋", "processing", secs(3), None),
-            "⠋ processing for 3s · checking"
+            live_line("⠋", "", secs(3), secs(5)),
+            "⠋ waiting for 3s · next check in 5s"
         );
-        assert_eq!(
-            live_line("⠋", "", secs(3), None),
-            "⠋ waiting for 3s · checking"
-        );
+    }
+
+    #[test]
+    fn ctrl_c_clears_a_drawn_line_and_nothing_else() {
+        let drawn = AtomicBool::new(true);
+        let mut out = Vec::new();
+        interrupted(&drawn, &mut out);
+        assert_eq!(out, CLEAR_LINE.as_bytes());
+        assert!(!drawn.load(Ordering::SeqCst));
+
+        let mut out = Vec::new();
+        interrupted(&drawn, &mut out);
+        assert!(out.is_empty());
     }
 
     #[test]

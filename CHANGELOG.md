@@ -31,11 +31,10 @@ that may never merge. They are not releases and are not listed here.
   `datasources upload` and `datasources upload-status` take `--wait`,
   `--no-wait` and `--wait-timeout` to wait for the server to finish.
   `quote-publish` and `upload` wait by default; the other three don't.
-  While waiting, `-o json` prints each state as its own line; `-o text`
-  prints a timeline of states on stderr, with a line redrawn at a terminal
-  showing how long the current one has lasted and when the next check
-  goes out. A wait that
-  runs out exits 1 with the new error code `wait_timeout`, and a waited-on
+  Only the final state goes to stdout, so `-o json` is still one
+  document. stderr gets a timeline of states, and under `-o text` at a
+  terminal a line redrawn below it showing how long the current one has
+  lasted and when the next check goes out. A wait that runs out exits 1 with the new error code `wait_timeout`, and a waited-on
   job that fails with the new `job_failed`. All five commands are new in
   this release, so no shipped behavior changes.
 - New `mapbox datasources upload <id> <file>` uploads a file to a

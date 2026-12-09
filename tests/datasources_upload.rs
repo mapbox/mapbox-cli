@@ -188,14 +188,13 @@ fn a_token_flag_is_used_for_every_request_over_a_stored_login() {
     for line in &seen {
         assert!(line.contains("access_token=sk.flag"), "{line}");
     }
-    // Each state the wait saw is a line on stdout, the last one final.
-    let states: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("each line is JSON"))
-        .collect();
-    assert_eq!(states.len(), 2);
-    assert_eq!(states[0]["status"], "committed");
-    assert_eq!(states[1]["status"], "completed");
+    // One document however many checks it took: only the final state, so
+    // `jq .status` never reads an earlier one first.
+    let state: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("stdout is one JSON document");
+    assert_eq!(state["status"], "completed");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("committed"), "{stderr}");
 }
 
 /// The progress line is redrawn with `\r` and an erase escape, which a log

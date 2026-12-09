@@ -624,21 +624,11 @@ fn execute(
     Ok(step_output(text))
 }
 
-/// A step's stdout as a value: one JSON document, or, from a command that
-/// waited on the server, JSON Lines whose last line is the final state.
-/// Anything else is text.
+/// A step's stdout as a value: one JSON document, or else the text. JSON
+/// Lines, such as `tilesets-cli list -v`'s, stay whole as text rather than
+/// losing all but one line.
 fn step_output(text: &str) -> Value {
-    if let Ok(value) = serde_json::from_str(text) {
-        return value;
-    }
-    let lines: Option<Vec<Value>> = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).ok())
-        .collect();
-    lines
-        .and_then(|mut lines| lines.pop())
-        .unwrap_or_else(|| Value::String(text.to_string()))
+    serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_string()))
 }
 
 enum ArgShape {
@@ -927,17 +917,10 @@ mod tests {
     }
 
     #[test]
-    fn a_step_that_waited_outputs_its_final_state() {
-        assert_eq!(
-            step_output("{\"status\":\"planning\"}\n{\"status\":\"ready\",\"id\":\"q\"}"),
-            json!({"status": "ready", "id": "q"})
-        );
+    fn a_step_that_prints_json_lines_keeps_every_line() {
         assert_eq!(step_output("{\"id\":\"x\"}"), json!({"id": "x"}));
-        assert_eq!(
-            step_output("{\"id\":\"x\"}\nnot json"),
-            Value::String("{\"id\":\"x\"}\nnot json".to_string())
-        );
-        assert_eq!(step_output("plain"), Value::String("plain".to_string()));
+        let lines = "{\"id\":\"a\"}\n{\"id\":\"b\"}";
+        assert_eq!(step_output(lines), Value::String(lines.to_string()));
     }
 
     /// A dry run sends every step it runs, so a command step can be in one

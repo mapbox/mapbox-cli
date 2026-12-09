@@ -3778,6 +3778,7 @@ mod wait_tests {
             reply("200 OK", &job("queued", false)),
             reply("200 OK", &job("processing", false)),
             reply("200 OK", &job("processing", false)),
+            reply("200 OK", &job("processing", false)),
         ]);
         let clock = FakeClock::new(0.0);
         let err = run(
@@ -3796,9 +3797,10 @@ mod wait_tests {
             cli.next_actions,
             ["mapbox tilesets get-job trees job1 --username user --wait"]
         );
-        // Checks at 5s and 15s; the next would start at 35s.
-        assert_eq!(server.join().expect("the server thread").len(), 3);
-        assert_eq!(clock.elapsed(), Duration::from_secs(30));
+        // Checks at 5s and 15s; the next would start at 35s, so the last
+        // goes out at 20s, with 10s left to be answered.
+        assert_eq!(server.join().expect("the server thread").len(), 4);
+        assert_eq!(clock.elapsed(), Duration::from_secs(20));
     }
 
     #[test]

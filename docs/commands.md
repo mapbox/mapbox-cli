@@ -827,8 +827,10 @@ so an upload's transfer doesn't count against it. Between checks the CLI
 waits as long as the server asks, through `retry_after_ms` in the answer
 or else `Retry-After`, even when that is shorter than its own delays.
 Without either, it waits 5s, then 10s, 20s, 40s and 60s from then on. Each
-delay gets up to 20% more at random. One check is in flight at a time,
-and none is started that couldn't begin before the time runs out.
+delay gets up to 20% more at random. One check is in flight at a time.
+When the next delay would run past the time, a last check goes out 10s
+before it ends, or at once with less left; not when the server asked for
+that delay.
 
 No answer, a 429 or a 5xx is checked again; after 5 such failures in a
 row the wait stops with the last one's error. Any other failure ends the
@@ -837,19 +839,18 @@ that waits again, and when the work was already under way (an upload
 committed, a job started), the message says so: running the command again
 would repeat it.
 
-While waiting under `-o json`, each state the server reports is a line on
-stdout, the command's own answer first and the final state last: JSON
-Lines, always compact. A state the same as the one before is not printed
-again. Under `-o text`, stderr gets a line for each new state, with how
-long into the wait it came; the last one is marked `✓`, or `✗` for a
-failed job or upload. At a terminal a line below them is
-redrawn with how long the current state has lasted and when the next check
-goes out; it is cleared when the wait ends, and not drawn under an agent or
-with `--debug`. The final state then goes to stdout as a field list. A
-field too nested for one, such as a finished job's `recipe` and
-`layer_stats`, is named in a tip instead; `-o json` prints it. A command
-that doesn't wait, or whose work had already ended, prints one document as
-any other command does.
+Only the final state goes to stdout, so `-o json` prints one document
+however many checks the wait took. Progress goes to stderr in both modes:
+a line for each new state, with how long into the wait it came; the last
+one is marked `✓`, or `✗` for a failed job or upload. Under `-o text` at a
+terminal, a line below them is redrawn with how long the current state has
+lasted and when the next check goes out; it is cleared when the wait ends
+or is interrupted, and not drawn under an agent or with `--debug`. The
+final state then goes to stdout, under `-o text` as a field list. A field
+too nested for one, such as a finished job's `recipe` and `layer_stats`,
+is named in a tip instead; `-o json` prints it. A command that doesn't
+wait, or whose work had already ended, prints its one document as any
+other command does.
 
 ```text
 Waiting up to 30m for job ef3cny5rutnantsp4yomb5yl4. Stopping the wait leaves it running.
@@ -1481,17 +1482,19 @@ how long the API has been committing it, and cleared when the request ends.
 Not when the command runs in the background or under an AI coding agent,
 nor in an editor's terminal it can't tell apart from one.
 
-The upload's state goes to stdout. Under `-o json`, while waiting, each
-state is a line: the upload's answer first, the ingested upload last. In
-the API's documented shapes:
+The upload's last state goes to stdout: the ingested upload, or with
+`--no-wait` the upload's answer. Progress goes to stderr, and `-o text`
+renders the state as a field list. In the API's documented shapes:
 
 ```json
-{"upload_id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","owner":"user","id":"earthquakes","upload_type":"singlepart","operation":"append","branch":"main","status":"committed"}
 {"upload_id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","owner":"user","id":"earthquakes","branch":"main","version":"799472732836488995","status":"completed"}
 ```
 
-Under `-o text`, progress goes to stderr and the last state is rendered
-as a field list. With `--no-wait`, the first line is the whole result.
+With `--no-wait`:
+
+```json
+{"upload_id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","owner":"user","id":"earthquakes","upload_type":"singlepart","operation":"append","branch":"main","status":"committed"}
+```
 
 ### `mapbox datasources validate-geojson`
 
@@ -4454,8 +4457,7 @@ Tip: `-o json` for the response as the API sent it.
 
 The first quote of a recipe can take a moment. Until it is ready the
 answer is `status: planning` with `retry_after_ms`, and the command asks
-again after that long. Under `-o json` the `planning` answer is then the
-first line and the quote the last. When the last publish already covers
+again after that long; only the ready quote goes to stdout. When the last publish already covers
 the working recipe, the answer is `status: no_work` with a `cu` of 0.
 
 ### `mapbox tilesets publish`

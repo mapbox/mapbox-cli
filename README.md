@@ -505,6 +505,7 @@ not before. A read-only command rejects it.
 | --- | --- |
 | A normal request (`GET`, or a typed `--data` body) | 60 seconds |
 | A `--file` upload, or a `--data @<path>` / `@-` body | 15 minutes |
+| The file sent by `datasources upload` | 15 minutes, or the file's size at 1 Mbit/s if longer |
 
 `--timeout <SECONDS>` overrides either, `MAPBOX_TIMEOUT` sets it for a
 whole shell.

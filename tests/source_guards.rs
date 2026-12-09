@@ -40,6 +40,8 @@ fn sources() -> Vec<(String, String)> {
 /// - `agent_skills` — the staging directory it renames skills out of, and the
 ///   skill directory `install --force` replaces.
 /// - `auth` — `logout`, and the scratch file `write_private` renames from.
+/// - `datasources_upload` — in its tests only, the file each test writes
+///   under the system temp directory with a random name.
 /// - `dated_jsonl` — its own dated files past the retention window or the
 ///   size limit, matched by exact `YYYY-MM-DD.jsonl` names inside the
 ///   directory it writes to, and the scratch file a trim leaves when its
@@ -59,6 +61,7 @@ fn sources() -> Vec<(String, String)> {
 const MAY_DELETE: &[&str] = &[
     "agent_skills.rs",
     "auth.rs",
+    "datasources_upload.rs",
     "dated_jsonl.rs",
     "executor.rs",
     "generate_skills.rs",
@@ -242,7 +245,12 @@ fn only_http_sends_requests() {
 
 /// Modules that turn a Mapbox API failure into a `CliError::http`, and so
 /// must carry the response's `X-Request-Id` into it.
-const CARRIES_A_REQUEST_ID: &[&str] = &["account_usage.rs", "auth.rs", "executor.rs"];
+const CARRIES_A_REQUEST_ID: &[&str] = &[
+    "account_usage.rs",
+    "auth.rs",
+    "datasources_upload.rs",
+    "executor.rs",
+];
 
 /// Modules that raise `CliError::http` and deliberately carry no request id.
 ///

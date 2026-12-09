@@ -1027,8 +1027,12 @@ mod tests {
     fn an_existing_datasource_is_uploaded_to_without_creating_it() {
         let (server, base_url) = serve(vec![ok(), uploaded()]);
         let path = file_of(1000);
-        upload(&pointed_at(&base_url), &path, &["--operation", "overwrite"])
-            .expect("the upload succeeds");
+        upload(
+            &pointed_at(&base_url),
+            &path,
+            &["--operation", "overwrite", "--branch", "staging"],
+        )
+        .expect("the upload succeeds");
 
         let seen = server.join().expect("the server thread");
         assert_eq!(seen.len(), 2);
@@ -1039,6 +1043,7 @@ mod tests {
         assert!(line.starts_with(&format!("POST {DATASOURCE}/uploads?")));
         assert!(line.contains("type=singlepart"), "{line}");
         assert!(line.contains("operation=overwrite"), "{line}");
+        assert!(line.contains("branch=staging"), "{line}");
         assert_eq!(seen[1].body, std::fs::read(&path).expect("the test file"));
         assert!(seen[1].head.contains("content-length: 1000"));
         assert!(seen[1]

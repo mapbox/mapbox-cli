@@ -22,6 +22,14 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- `tilesets quote-publish`, `tilesets publish`, `tilesets get-job`,
+  `datasources upload` and `datasources upload-status` take `--wait`,
+  `--no-wait` and `--wait-timeout` to wait for the server to finish.
+  `quote-publish` and `upload` wait by default; the other three don't.
+  While waiting, `-o json` prints each state as its own line. A wait that
+  runs out exits 1 with the new error code `wait_timeout`, and a waited-on
+  job that fails with the new `job_failed`. All five commands are new in
+  this release, so no shipped behavior changes.
 - New `mapbox datasources upload <id> <file>` uploads a file to a
   datasource, creating the datasource first if it doesn't exist. The file
   goes up in one request, which commits it, and the upload's state is

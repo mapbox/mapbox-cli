@@ -412,7 +412,7 @@ fn placeholders_of(path: &str) -> impl Iterator<Item = &str> {
 /// `next_actions` is a list of command lines, so a value with a space in it
 /// has to survive being one: a style whose id or folder name is two words
 /// would otherwise silently become two arguments.
-fn shell_quoted(value: &str) -> String {
+pub(crate) fn shell_quoted(value: &str) -> String {
     let safe = |c: char| c.is_ascii_alphanumeric() || "._-/:,@+=".contains(c);
     if !value.is_empty() && value.chars().all(safe) {
         return value.to_string();

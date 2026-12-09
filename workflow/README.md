@@ -115,7 +115,7 @@ Anything else is shown as a plain paragraph. There is no other formatting: no he
 
 ### Command steps
 
-Each command step runs this `mapbox` binary again, with `--output json`, and its JSON result becomes the step's output. It resolves its token, timeouts and path encoding exactly as the same command typed by hand would, and appears in `mapbox history` on its own.
+Each command step runs this `mapbox` binary again, with `--output json`, and its JSON result becomes the step's output. A command that waits on the server prints a line per state; the last, the final state, is the output. It resolves its token, timeouts and path encoding exactly as the same command typed by hand would, and appears in `mapbox history` on its own.
 
 - `args` keys are the argument names `mapbox --schema <command>` lists: a flag's long name, or a positional's name. Global options such as `profile`, `username` and `use-login` are accepted too.
 - `output`, `quiet`, `schema` and `dry-run` belong to the runner. `token` is refused, because a token written into a workflow is a secret in a file: log in under a profile and name the `profile` instead.

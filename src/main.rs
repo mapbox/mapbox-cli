@@ -69,6 +69,7 @@ mod tilesets_cli;
 mod uninstall;
 mod update_check;
 mod validate_geojson;
+mod wait;
 mod workflow;
 
 use output::{CliError, Mode};
@@ -399,6 +400,10 @@ fn build_operation_command(op: &spec::Operation) -> Command {
         .chain(op.header_params.iter().map(|param| (param, true)));
     for (param, in_header) in flags {
         cmd = cmd.arg(param_arg(param, in_header));
+    }
+
+    if let Some(waitable) = executor::Waitable::of(op) {
+        cmd = cmd.args(wait::args(waitable.default()));
     }
 
     if let Some(body) = &op.body {
@@ -1714,6 +1719,7 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
             let token = datasources_upload::Token {
                 token,
                 refresh: from_login.then_some(&refresh as &dyn Fn() -> Option<String>),
+                username: username.as_deref(),
             };
             let auth_fix = |e: anyhow::Error| auth::with_auth_fix(e, matches, use_login, profile);
             datasources_upload::run(
@@ -1721,9 +1727,9 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
                 upload_matches,
                 token,
                 &auth_fix,
-                username.as_deref(),
                 flags,
                 mode,
+                &wait::SystemClock,
             )?
         }
         Some((svc_name, svc_matches)) => {
@@ -1878,11 +1884,14 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
                 .get_one::<String>("username")
                 .cloned()
                 .or_else(|| stored_creds.as_ref().and_then(|c| c.username.clone()));
+            let refresh = || auth::load_fresh_credentials(debug, profile).map(|c| c.access_token);
+            let from_login = matches!(resolved, Some((auth::TokenSource::Login, _)));
 
             executor::execute(
                 op,
                 op_matches,
                 token.as_deref(),
+                from_login.then_some(&refresh as &dyn Fn() -> Option<String>),
                 username.as_deref(),
                 flags,
                 mode,
@@ -1951,8 +1960,9 @@ fn try_cli_token(
     // Only for the CLI's token: the user's, which may stand in after, goes
     // out without it.
     flags.referer = Some(cli_token::REFERER);
-    let execute =
-        |token: &str, flags| executor::execute(op, op_matches, Some(token), username, flags, mode);
+    let execute = |token: &str, flags| {
+        executor::execute(op, op_matches, Some(token), None, username, flags, mode)
+    };
     // Sends nothing, so there is nothing to be refused, or to count.
     if flags.dry_run {
         return CliAttempt::Done(execute(&token.token, flags));

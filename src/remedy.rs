@@ -116,10 +116,10 @@ const SERVICE_DOCS: &[(&str, &str)] = &[
     // group is this CLI's own split, so both point at the same page.
     ("sprites", "https://docs.mapbox.com/api/maps/styles/"),
     ("styles", "https://docs.mapbox.com/api/maps/styles/"),
-    // The index rather than one of the pages under it: this service now
-    // holds a raster-tile, an MRT-tile, a tilequery and a vector-tile
-    // command (#116), documented separately upstream, and picking any one
-    // of those pages would be wrong for the other three.
+    // The index rather than one of the pages under it: this service holds
+    // Tilesets API v2 and a raster-tile, an MRT-tile, a tilequery and a
+    // vector-tile command (#116), documented separately upstream, and
+    // picking any one of those pages would be wrong for the others.
     ("tilesets", "https://docs.mapbox.com/api/maps/"),
 ];
 
@@ -188,10 +188,7 @@ pub fn for_http(
         // token does exactly that — so "which account am I?" is always a
         // live question here, and not only when the path names one.
         404 => remedy
-            .with_fix(
-                "Nothing exists at that path. The id may be misspelled, or it may \
-                 belong to an account other than the one this token is for.",
-            )
+            .with_fix(&not_found_fix(op, matches))
             .with_action(listing_command(op, matches, username))
             .with_action(Some("mapbox auth whoami".to_string())),
         409 => remedy.with_fix(
@@ -326,23 +323,9 @@ fn listing_command(op: &Operation, matches: &ArgMatches, username: Option<&str>)
     let listing = op.listing.as_ref()?;
     let mut command = format!("mapbox {}", listing.command);
 
-    for placeholder in placeholders_of(&listing.path_template) {
-        // Filled from `--username` below, the same way the request itself
-        // fills it, rather than as a positional.
-        if ACCOUNT_PLACEHOLDERS.contains(&placeholder) {
-            continue;
-        }
-        let param = op.path_params.iter().find(|p| p.name == placeholder)?;
-        // `try_get_one`, not `get_one`: the latter panics on an argument that
-        // was never registered, and a spec can put a placeholder in a path
-        // without declaring a parameter for it. Same reason `execute` reads
-        // `--data` and `--file` that way.
-        let value = matches
-            .try_get_one::<String>(&param.arg_name)
-            .ok()
-            .flatten()?;
+    for word in path_arguments(op, &listing.path_template, matches)? {
         command.push(' ');
-        command.push_str(&shell_quoted(value));
+        command.push_str(&word);
     }
 
     // The account may have been typed rather than stored, so spell out the
@@ -352,6 +335,68 @@ fn listing_command(op: &Operation, matches: &ArgMatches, username: Option<&str>)
         command.push_str(&format!(" --username {}", shell_quoted(username)));
     }
     Some(command)
+}
+
+fn not_found_fix(op: &Operation, matches: &ArgMatches) -> String {
+    match id_with_account(op, matches) {
+        Some((account, id)) => format!(
+            "This command puts the account in front of the id itself, so pass \
+             `{id}` rather than `{account}.{id}`, and `--username {account}` if that \
+             is not your account."
+        ),
+        None => "Nothing exists at that path. The id may be misspelled, or it may \
+                 belong to an account other than the one this token is for."
+            .to_string(),
+    }
+}
+
+/// An id given with its account, `penny.trees`, for a path that writes the
+/// account in front itself (`/tilesets/v2/{account}.{id}`). The request then
+/// asks for `<login>.penny.trees`, and the API's 404 only calls the id
+/// invalid.
+fn id_with_account<'a>(op: &Operation, matches: &'a ArgMatches) -> Option<(&'a str, &'a str)> {
+    op.path_params.iter().find_map(|param| {
+        let after_account = ACCOUNT_PLACEHOLDERS.iter().any(|account| {
+            op.path_template
+                .contains(&format!("{{{account}}}.{{{}}}", param.name))
+        });
+        if !after_account {
+            return None;
+        }
+        matches
+            .try_get_one::<String>(&param.arg_name)
+            .ok()
+            .flatten()?
+            .split_once('.')
+    })
+}
+
+/// What this invocation gave for `path`'s placeholders, as shell words in
+/// the path's order, which is the order clap takes the positionals for them.
+/// The account is left out: `--username` fills it, the same way the request
+/// itself does.
+///
+/// `None` when any of them cannot be recovered.
+pub(crate) fn path_arguments(
+    op: &Operation,
+    path: &str,
+    matches: &ArgMatches,
+) -> Option<Vec<String>> {
+    placeholders_of(path)
+        .filter(|placeholder| !ACCOUNT_PLACEHOLDERS.contains(placeholder))
+        .map(|placeholder| {
+            let param = op.path_params.iter().find(|p| p.name == placeholder)?;
+            // `try_get_one`, not `get_one`: the latter panics on an argument
+            // that was never registered, and a spec can put a placeholder in
+            // a path without declaring a parameter for it. Same reason
+            // `execute` reads `--data` and `--file` that way.
+            let value = matches
+                .try_get_one::<String>(&param.arg_name)
+                .ok()
+                .flatten()?;
+            Some(shell_quoted(value))
+        })
+        .collect()
 }
 
 /// The `{placeholder}` names in a path, in the order the path puts them —
@@ -453,6 +498,25 @@ paths:
         .expect("fixture parses")
     }
 
+    /// Tilesets API v2's shape: the account and the id share one segment.
+    fn tilesets() -> ServiceSpec {
+        parse_spec(
+            "tilesets",
+            r#"
+openapi: 3.0.0
+info: { title: T }
+paths:
+  /tilesets/v2/{account}.{id}:
+    get:
+      operationId: getTileset
+      summary: One
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+"#,
+        )
+        .expect("fixture parses")
+    }
+
     fn operation<'a>(svc: &'a ServiceSpec, name: &str) -> &'a Operation {
         svc.operations
             .iter()
@@ -504,6 +568,26 @@ paths:
         // guessing one would be worse than leaving the flag off.
         let anonymous = for_http(404, operation(&svc, "get-style"), &nothing(), None, "");
         assert_eq!(anonymous.next_actions[0], "mapbox styles list-styles");
+    }
+
+    /// `tilesets get penny.trees` asks for `<login>.penny.trees`, so the 404
+    /// says to drop the account from the id.
+    #[test]
+    fn a_404_for_an_id_given_with_its_account_says_to_drop_it() {
+        let svc = tilesets();
+        let op = operation(&svc, "get-tileset");
+
+        let given = supplied(&[("id", "penny.trees")]);
+        let fix = for_http(404, op, &given, Some("someone"), "").fix.unwrap();
+        assert!(
+            fix.contains("pass `trees` rather than `penny.trees`")
+                && fix.contains("`--username penny`"),
+            "{fix}"
+        );
+
+        let plain = supplied(&[("id", "trees")]);
+        let fix = for_http(404, op, &plain, Some("someone"), "").fix.unwrap();
+        assert!(!fix.contains("--username"), "{fix}");
     }
 
     /// A listing can need path parameters of its own: the sprite listing is

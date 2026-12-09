@@ -222,6 +222,24 @@ fn the_account_the_url_needs_is_listed_as_an_argument() {
 }
 
 #[test]
+fn a_header_parameter_is_described_with_its_header() {
+    let value = schema(&["tilesets", "publish", "--schema"]);
+
+    let quote = commands(&value)[0]["arguments"]
+        .as_array()
+        .expect("arguments")
+        .iter()
+        .find(|arg| arg["name"] == "quote")
+        .expect("the quote is described");
+
+    assert_eq!(quote["flag"], "--quote");
+    assert_eq!(quote["location"], "header");
+    assert_eq!(quote["header"], "If-Match");
+    // `fills` names a URL placeholder, and a header fills none.
+    assert!(quote.get("fills").is_none(), "{quote}");
+}
+
+#[test]
 fn the_root_describes_the_whole_surface() {
     let value = schema(&["--schema"]);
     let listed = names(&value);

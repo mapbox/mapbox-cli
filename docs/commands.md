@@ -59,6 +59,15 @@ nests, and is typed `mapbox styles draft get`.
 [accounts.retrieve-token](#mapbox-accounts-retrieve-token) ·
 [accounts.list-scopes](#mapbox-accounts-list-scopes)
 
+**[Datasources](#datasources)** —
+[datasources.list](#mapbox-datasources-list) ·
+[datasources.get](#mapbox-datasources-get) ·
+[datasources.create](#mapbox-datasources-create) ·
+[datasources.get-version](#mapbox-datasources-get-version) ·
+[datasources.set-branch](#mapbox-datasources-set-branch) ·
+[datasources.delete-branch](#mapbox-datasources-delete-branch) ·
+[datasources.upload-status](#mapbox-datasources-upload-status)
+
 **[Directions](#directions)** — [directions](#mapbox-directions)
 
 **[Feedback](#feedback)** — [feedback.list](#mapbox-feedback-list) ·
@@ -486,10 +495,10 @@ No stored profiles. Run `mapbox auth login` to create one.
 
 ## API command groups
 
-48 operations across 9 command groups, plus six single-operation commands
+55 operations across 10 command groups, plus six single-operation commands
 with no group: `directions`, `isochrone`, `map-match`, `matrix`, `places`
 and `report`.
-Seven groups are generated from the OpenAPI specs vendored in `openapi/`;
+Eight groups are generated from the OpenAPI specs vendored in `openapi/`;
 `search`, `feedback` and the six single commands are the exceptions —
 hand-authored specs versioned in this repo's own `custom-openapi/`, see
 `custom-openapi/README.md`.
@@ -507,6 +516,7 @@ moved to `tilesets` or `static`.
 | Command group | Operations |
 | --- | --- |
 | [`accounts`](#accounts) | **3** |
+| [`datasources`](#datasources) | **7** |
 | [`feedback`](#feedback) | **3** |
 | [`fonts`](#fonts) | **3** |
 | [`geocoder`](#geocoder) | **3** |
@@ -516,11 +526,12 @@ moved to `tilesets` or `static`.
 | [`styles`](#styles) | **9** |
 | [`tilesets`](#tilesets) | **16** |
 
-The [Contents](#contents) list above names every one of the 54.
+The [Contents](#contents) list above names every one of the 61.
 
 **Everything else the Mapbox specs describe is not here at all.** Not
 hidden, not shipped as a command that refuses: absent from the spec content
-this binary compiles against.
+this binary compiles against, or, for the datasources upload steps, filtered
+out of it before any command is built (see below).
 A maintainer-only decision record tracks which operations are enabled, and
 the vendoring step that derives `openapi/` strips everything it does not
 mark `enabled`. So an operation left out answers exactly as a mistyped
@@ -549,8 +560,10 @@ telling apart:
   granted, but reaches a product surface nothing here can exercise — no
   reachable account has a model to fetch; the raster-tiles spec's
   `get-legacy-grid` and `get-legacy-tile` are the retired v1–v3 API, which
-  cannot succeed with any token this CLI can hold. `WITHHELD_OPERATIONS` in
-  `src/spec.rs` keeps the reasons next to the names.
+  cannot succeed with any token this CLI can hold; `datasources`' three
+  upload steps (start, send a part, commit) only work in order, with the
+  upload id carried between them, so none is a command of its own.
+  `WITHHELD_OPERATIONS` in `src/spec.rs` keeps the reasons next to the names.
 - **Curated out of the spec itself.** `search`'s `suggest` and
   `retrieve/{id}` are in neither list — they were never written into
   `custom-openapi/search/openapi/search.yaml` to begin with, since both need
@@ -560,11 +573,13 @@ telling apart:
   ask why finds nothing about either name; the answer is in the spec file
   itself.
 
-Both `src/spec.rs` lists still filter what reaches the command tree, and
-both currently remove nothing: the sync that derives `openapi/` already
-took every operation they name out of it. They stay because a later sync
-can re-enable one, and because the reason an endpoint is unusable belongs
-beside the endpoint.
+Both `src/spec.rs` lists still filter what reaches the command tree. For
+most of what they name, the sync that derives `openapi/` already took the
+operation out, so the list removes nothing. The datasources upload steps are
+the exception: they stay in `openapi/` for their request shape, and
+`WITHHELD_OPERATIONS` is what keeps them from being commands. The lists stay
+because a later sync can re-enable an operation, and because the reason an
+endpoint is unusable belongs beside the endpoint.
 
 Several command groups also define a liveness probe, at the group's root or a
 conventional health-check path. Those are for whatever monitors it
@@ -615,8 +630,8 @@ Three things worth knowing about the read forms:
 - **The timeout changes with it.** A typed `--data` is capped by the command
   line at a megabyte or so and gets the 60-second budget; `@<path>` and `@-`
   are unbounded and get the same 900 seconds `--file` does.
-- **`@-` suppresses the confirmation on a delete.** Of the five operations
-  that take `--data`, only `mapbox sprites delete-batch` is a `DELETE`, and
+- **`@-` suppresses the confirmation on a delete.** Of the operations that
+  take `--data`, only `mapbox sprites delete-batch` is a `DELETE`, and
   a question needs stdin to be a terminal — which a pipe is not. So piping a
   body into it sends it unasked, exactly as `< file` always did. Use
   `@<path>` rather than `@-` to keep the prompt, or pass `--yes` to say the
@@ -945,6 +960,350 @@ styles:list    List styles.
 
 What this lists is what the account is *allowed* to hold, which is not the
 same as what the current token holds — `retrieve-token` answers that.
+
+---
+## Datasources
+
+The data tilesets are built from, on the
+[Interlaken API](https://docs.mapbox.com/api/maps/interlaken/). Each upload
+to a datasource makes a numbered version, and named branches point at
+versions. A new datasource has no versions and no branches; an upload
+writes to `main` unless it names another branch. Seven operations.
+Uploading has none: its three steps are withheld, see
+[above](#api-command-groups).
+
+`list` needs `datasources:list`; `get`, `get-version` and `upload-status`
+need `datasources:read`; `create`, `set-branch` and `delete-branch` need
+`datasources:write`. `mapbox auth login` asks for all three, so anyone who
+logged in before it did needs to run it again: the scope set is fixed when
+the login client registers.
+
+The captures below were run live on 2026-12-08, with the account and ids
+replaced: `list`, `get` and `get-version` with a token from
+`mapbox auth login`, the others with a secret token that has
+`datasources:write`.
+
+### `mapbox datasources list`
+
+The datasources an account owns, one page at a time (see
+[One page at a time](#one-page-at-a-time)).
+
+#### Parameters
+
+| Parameter | Effect |
+| --- | --- |
+| `--limit <n>` | How many to return on this page. |
+| `--start <cursor>` | The cursor the previous page's `More results` tip names. |
+
+#### Examples
+
+```sh
+mapbox datasources list --username user
+mapbox datasources list --username user --limit 1
+```
+
+#### Outputs
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+ID
+earthquakes
+my-source
+
+Tips:
+  `-o json` for the response as the API sent it.
+  To see one row: mapbox datasources get <id>
+```
+
+</td><td>
+
+```json
+{"datasources":[{"id":"earthquakes","owner":"user"},{"id":"my-source","owner":"user"}]}
+```
+
+</td></tr>
+</table>
+
+With `--limit 1`, the page says there is more:
+
+```
+ID           OWNER
+earthquakes  user
+
+Tips:
+  `-o json` for the response as the API sent it.
+  To see one row: mapbox datasources get <id>
+  More results: add `--limit 1 --start OikKAfqAcMKAdvqAdEBlgGklARIidBE9Uhd00000` for the next page.
+```
+
+### `mapbox datasources get`
+
+A datasource, with the version each of its branches points at.
+
+#### Parameters
+
+`<id>` is the datasource's id, as `list` reports it.
+
+#### Examples
+
+```sh
+mapbox datasources get earthquakes --username user
+```
+
+#### Outputs
+
+JSON, `-o text` pretty-printed and `-o json` on one line:
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+{
+  "branches": [
+    {
+      "name": "7n1k0nijxvqa",
+      "version": "5321189478896780330"
+    },
+    {
+      "name": "main",
+      "version": "5321189478896780330"
+    }
+  ],
+  "display_name": "earthquakes",
+  "id": "earthquakes",
+  "initial_version": "5321189478896780330",
+  "owner": "user"
+}
+```
+
+</td><td>
+
+```json
+{"branches":[{"name":"7n1k0nijxvqa","version":"5321189478896780330"},{"name":"main","version":"5321189478896780330"}],"display_name":"earthquakes","id":"earthquakes","initial_version":"5321189478896780330","owner":"user"}
+```
+
+</td></tr>
+</table>
+
+A datasource with no versions yet has no branches, and renders as a field
+list instead:
+
+```
+branches         (none)
+display_name     -
+id               my-source
+initial_version  -
+owner            user
+
+Tip: `-o json` for the response as the API sent it.
+```
+
+### `mapbox datasources create`
+
+Create an empty datasource. Requires `datasources:write`. Creating one at an
+id that is already taken fails with 409.
+
+#### Parameters
+
+`<id>` is the new datasource's id.
+
+`--data` is optional, a JSON object with any of these fields:
+
+| Field | Effect |
+| --- | --- |
+| `fields` | Typed property columns, as `[{"name": "magnitude", "type": "double"}]`. |
+| `display_name` | The name people see. |
+| `detail_strategy` | Which features show at which zooms. Can only be set here, at creation. |
+
+`--dry-run` prints the request without sending it.
+
+#### Examples
+
+```sh
+mapbox datasources create volcanoes --username user
+mapbox datasources create volcanoes --username user \
+  --data '{"display_name": "Volcanoes", "fields": [{"name": "elevation", "type": "double"}]}'
+```
+
+#### Outputs
+
+The second example with `-o json`; `-o text` renders it as a field list:
+
+```json
+{"display_name":"Volcanoes","id":"volcanoes","owner":"user"}
+```
+
+### `mapbox datasources get-version`
+
+One version of a datasource: its size, bounding box, geometry types, and
+each field's type and value statistics.
+
+#### Parameters
+
+`<id>` is the datasource's id. `<version>` is the version's numeric id, as
+`get` reports it for each branch.
+
+#### Examples
+
+```sh
+mapbox datasources get-version earthquakes 5321189478896780330 --username user
+```
+
+#### Outputs
+
+JSON, `-o text` pretty-printed and `-o json` on one line. Trimmed to one of
+the five fields, and that field's `values` to two of 100:
+
+```json
+{"bbox":[-179.94760131835938,-60.09590148925781,179.97779846191406,79.56510162353516],"created_at":"2026-10-27T09:03:07Z","detail_strategy":{"default":{"maxzoom":255,"minzoom":0},"rules":[]},"display_name":"earthquakes","feature_count":6107,"fields":[{"filterable":true,"max":8.1,"min":0.95,"name":"mag","null_count":0,"type":"double","values":[{"count":263,"value":1.1},{"count":245,"value":1.4}],"values_truncated":true}],"geometry_types":{"Point":6107},"id":"earthquakes","memo":"Uploaded 6107 features","owner":"user","parent_version":null,"total_size":1612404,"user_metadata":{},"version":"5321189478896780330"}
+```
+
+### `mapbox datasources set-branch`
+
+Point a branch at a version, creating the branch if it doesn't exist.
+Requires `datasources:write`.
+
+#### Parameters
+
+`<id>` is the datasource's id. `<branch>` is the branch name: 1-64 lowercase
+letters, digits, hyphens or underscores, with at least one non-digit.
+
+`--data` names the version, as `{"version": "<version id>"}`.
+
+`--dry-run` prints the request without sending it.
+
+#### Examples
+
+```sh
+mapbox datasources set-branch earthquakes staging --username user \
+  --data '{"version": "5321189478896780330"}'
+```
+
+#### Outputs
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+branch   staging
+id       earthquakes
+owner    user
+version  5321189478896780330
+
+Tip: `-o json` for the response as the API sent it.
+```
+
+</td><td>
+
+```json
+{"branch":"staging","id":"earthquakes","owner":"user","version":"5321189478896780330"}
+```
+
+</td></tr>
+</table>
+
+Running it again with the same version changes nothing and answers the
+same.
+
+### `mapbox datasources delete-branch`
+
+Delete a branch. Requires `datasources:write`. Asks for confirmation at a
+terminal, like every `DELETE`; `--yes` skips it.
+
+#### Parameters
+
+`<id>` is the datasource's id and `<branch>` the branch to delete. `main`
+can't be deleted: the API answers 409 and leaves it in place.
+
+`--dry-run` prints the request without sending it and without asking.
+
+#### Examples
+
+```sh
+mapbox datasources delete-branch earthquakes staging --username user
+```
+
+#### Outputs
+
+The API answers 204 with no body, which the CLI reports as:
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+Deleted staging.
+```
+
+</td><td>
+
+```json
+{"command":"datasources delete-branch","ok":true,"status":204}
+```
+
+</td></tr>
+</table>
+
+### `mapbox datasources upload-status`
+
+The state of one upload to a datasource. An upload is asynchronous: its
+`status` moves on after the upload request has returned, and `version` is
+there only once it is `completed`.
+
+#### Parameters
+
+`<id>` is the datasource's id. `<upload-id>` is the upload's id, returned
+when the upload started.
+
+#### Examples
+
+```sh
+mapbox datasources upload-status volcanoes 3fa85f64-5717-4562-b3fc-2c963f66afa6 --username user
+```
+
+#### Outputs
+
+This CLI can't start an upload yet, so the upload read here was started
+with the API directly: a two-point GeoJSON file, sent in one request. Once
+`completed`:
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+branch           main
+created_at       2026-12-08T14:55:01.948Z
+id               volcanoes
+ingested_chunks  1
+operation        append
+owner            user
+status           completed
+total_chunks     1
+updated_at       2026-12-08T14:55:04.956Z
+upload_id        3fa85f64-5717-4562-b3fc-2c963f66afa6
+upload_type      singlepart
+version          6055659217625658335
+
+Tip: `-o json` for the response as the API sent it.
+```
+
+</td><td>
+
+```json
+{"branch":"main","created_at":"2026-12-08T14:55:01.948Z","id":"volcanoes","ingested_chunks":1,"operation":"append","owner":"user","status":"completed","total_chunks":1,"updated_at":"2026-12-08T14:55:04.956Z","upload_id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","upload_type":"singlepart","version":"6055659217625658335"}
+```
+
+</td></tr>
+</table>
+
+Read straight after the upload started, `status` was `committed`,
+`ingested_chunks` was 0, and there was no `version`.
 
 ---
 ## Directions

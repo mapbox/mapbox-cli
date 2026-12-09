@@ -72,9 +72,11 @@ pub(crate) const VALIDATION_ENDPOINT: &str = "https://api.mapbox.com/tokens/v2";
 // missing scope.
 // `user-feedback:write` (`feedback create`) became registrable on 2026-10-06
 // (mapbox/api-accounts#2152); before that, registration silently dropped it.
-// `datasources:read` became registrable on 2026-11-24
-// (mapbox/api-accounts#2285). Tilesets API v2 needs it to read, quote,
-// change or publish a tileset.
+// `datasources:list` and `datasources:read` became registrable on 2026-11-24
+// (mapbox/api-accounts#2285), and `datasources:write` (creating and branching
+// a datasource) on 2026-12-08 (mapbox/api-accounts#2343).
+// Tilesets API v2 needs `datasources:read` to read, quote, change or publish
+// a tileset.
 const DEFAULT_SCOPES_LIST: &[&str] = &[
     "styles:tiles",
     "styles:read",
@@ -94,7 +96,9 @@ const DEFAULT_SCOPES_LIST: &[&str] = &[
     "statistics:read",
     "styles:download",
     "user-feedback:write",
+    "datasources:list",
     "datasources:read",
+    "datasources:write",
 ];
 
 /// [`DEFAULT_SCOPES_LIST`], space-joined the way the OAuth `scope` parameter
@@ -2406,8 +2410,10 @@ mod tests {
             "statistics:read",
             "styles:download",
             "user-feedback:write",
-            // Most Tilesets API v2 calls.
+            // `datasources`, and most Tilesets API v2 calls.
+            "datasources:list",
             "datasources:read",
+            "datasources:write",
         ] {
             assert!(requested.contains(&needed), "{needed} is not requested");
         }

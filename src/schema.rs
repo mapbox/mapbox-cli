@@ -217,6 +217,13 @@ pub(crate) struct Argument {
     pub(crate) env: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) default: Option<String>,
+    /// The JSON Schema of the body `--data` sends, as the spec gives it with
+    /// its `$ref`s inlined.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) body_schema: Option<serde_yaml::Value>,
+    /// The spec's example body for `--data`, the same one `--help` shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) example: Option<serde_yaml::Value>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -249,6 +256,8 @@ impl Argument {
             accepts_false: false,
             env: None,
             default: None,
+            body_schema: None,
+            example: None,
         }
     }
 }
@@ -827,7 +836,15 @@ fn body_arguments(
     let mut out = vec![];
 
     if takes_data {
+        // Only a JSON body: a text one has no schema worth the name.
+        let json = text.is_none();
         out.push(Argument {
+            body_schema: body.json_schema.clone().filter(|_| json),
+            example: body
+                .example
+                .as_ref()
+                .filter(|_| json)
+                .map(|example| example.value.clone()),
             flag: Some("--data".to_string()),
             short: Some("-d".to_string()),
             required,
@@ -1333,6 +1350,60 @@ mod tests {
         assert!(
             checked >= 8,
             "only {checked} bodies checked — did the specs move?"
+        );
+    }
+
+    #[test]
+    fn every_json_data_argument_carries_the_body_schema() {
+        let specs = specs();
+        let app = crate::build_app(&specs);
+        let schema = build(&app, &specs, &[]);
+        let mut checked = 0;
+        for entry in &schema.commands {
+            for arg in &entry.arguments {
+                let is_json_data =
+                    arg.name == "data" && arg.content_type.as_deref() == Some("application/json");
+                if is_json_data {
+                    assert!(
+                        arg.body_schema.is_some(),
+                        "{} has no body_schema",
+                        entry.command
+                    );
+                    checked += 1;
+                } else {
+                    assert!(
+                        arg.body_schema.is_none() && arg.example.is_none(),
+                        "{} --{} has a body schema",
+                        entry.command,
+                        arg.name
+                    );
+                }
+            }
+        }
+        assert!(checked >= 10, "only {checked} --data arguments checked");
+    }
+
+    #[test]
+    fn data_carries_the_inlined_schema_and_the_first_example() {
+        let specs = specs();
+        let app = crate::build_app(&specs);
+        let schema = build(&app, &specs, &[]);
+        let data = schema
+            .commands
+            .iter()
+            .find(|entry| entry.command == "mapbox tilesets create")
+            .and_then(|entry| entry.arguments.iter().find(|arg| arg.name == "data"))
+            .expect("tilesets create --data");
+
+        let body = data.body_schema.as_ref().expect("body_schema");
+        // `recipe` is a `$ref` in the spec; inlined, its layers are here.
+        let layer = &body["properties"]["recipe"]["properties"]["layers"]["additionalProperties"];
+        assert_eq!(layer["required"][0].as_str(), Some("source"));
+        let example = data.example.as_ref().expect("example");
+        assert_eq!(example["name"].as_str(), Some("Trees"));
+        assert!(
+            example["recipe"].is_mapping(),
+            "the first example has a recipe"
         );
     }
 

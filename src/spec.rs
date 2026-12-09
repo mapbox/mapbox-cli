@@ -344,6 +344,18 @@ pub struct RequestBody {
     /// records a `--data` body's keys only when they are on this list, so a
     /// name the user made up never leaves the machine.
     pub json_fields: Vec<String>,
+    /// The JSON body's schema with the spec's local `$ref`s inlined, so
+    /// `--help` and `--schema` can show it without the rest of the spec.
+    /// `None` when the body is not JSON.
+    pub json_schema: Option<Value>,
+    /// The spec's example JSON body: the first one, where it gives several.
+    pub example: Option<BodyExample>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BodyExample {
+    pub summary: Option<String>,
+    pub value: Value,
 }
 
 pub const MULTIPART: &str = "multipart/form-data";
@@ -1358,6 +1370,8 @@ fn parse_request_body(op: &Value, full_spec: &Value) -> Option<RequestBody> {
                 content_types: vec![],
                 multipart_field: None,
                 json_fields: vec![],
+                json_schema: None,
+                example: None,
             })
         }
     };
@@ -1373,18 +1387,108 @@ fn parse_request_body(op: &Value, full_spec: &Value) -> Option<RequestBody> {
         .find(|(key, _)| key.as_str().map(essence).as_deref() == Some(MULTIPART))
         .and_then(|(_, media_type)| multipart_file_field(&media_type["schema"], full_spec));
 
-    let json_fields = content
+    let json_media = content
         .iter()
         .find(|(key, _)| key.as_str().is_some_and(is_json))
-        .map(|(_, media_type)| declared_fields(&media_type["schema"], full_spec))
+        .map(|(_, media_type)| media_type);
+    let json_fields = json_media
+        .map(|media_type| declared_fields(&media_type["schema"], full_spec))
         .unwrap_or_default();
+    let json_schema = json_media
+        .filter(|media_type| !media_type["schema"].is_null())
+        .map(|media_type| inline_refs(&media_type["schema"], full_spec, &mut vec![]));
+    let example =
+        json_media.and_then(|media_type| body_example(media_type, json_schema.as_ref(), full_spec));
 
     Some(RequestBody {
         required,
         content_types,
         multipart_field,
         json_fields,
+        json_schema,
+        example,
     })
+}
+
+/// `value` with every local `$ref` replaced by what it names. Still YAML, so
+/// mappings keep the spec's order — `serde_json::Value` would sort them.
+///
+/// A `$ref` already being expanded further up is left as it is, so a
+/// recursive schema stops instead of growing forever. Keys beside a `$ref`
+/// (a `description`, a `default`) win over the target's, as OpenAPI 3.1
+/// reads them.
+fn inline_refs(value: &Value, full_spec: &Value, expanding: &mut Vec<String>) -> Value {
+    match value {
+        Value::Mapping(map) => {
+            let target = map
+                .get("$ref")
+                .and_then(Value::as_str)
+                .filter(|reference| !expanding.iter().any(|seen| seen == reference))
+                .and_then(|reference| Some((reference, resolve_ref(full_spec, reference)?)));
+            let mut out = match target {
+                Some((reference, target)) => {
+                    expanding.push(reference.to_string());
+                    let inlined = inline_refs(target, full_spec, expanding);
+                    expanding.pop();
+                    match inlined {
+                        Value::Mapping(target) => target,
+                        other => return other,
+                    }
+                }
+                None => serde_yaml::Mapping::new(),
+            };
+            for (key, entry) in map {
+                if target.is_some() && key.as_str() == Some("$ref") {
+                    continue;
+                }
+                out.insert(key.clone(), inline_refs(entry, full_spec, expanding));
+            }
+            Value::Mapping(out)
+        }
+        Value::Sequence(items) => Value::Sequence(
+            items
+                .iter()
+                .map(|item| inline_refs(item, full_spec, expanding))
+                .collect(),
+        ),
+        Value::Tagged(tagged) => inline_refs(&tagged.value, full_spec, expanding),
+        scalar => scalar.clone(),
+    }
+}
+
+/// The media type's `example`, else its first `examples` entry, else the
+/// schema's own `example`.
+fn body_example(
+    media_type: &Value,
+    schema: Option<&Value>,
+    full_spec: &Value,
+) -> Option<BodyExample> {
+    if !media_type["example"].is_null() {
+        return Some(BodyExample {
+            summary: None,
+            value: media_type["example"].clone(),
+        });
+    }
+    let first = media_type["examples"]
+        .as_mapping()
+        .and_then(|examples| examples.values().next())
+        .map(|entry| match entry["$ref"].as_str() {
+            Some(reference) => resolve_ref(full_spec, reference).unwrap_or(entry),
+            None => entry,
+        });
+    // An entry with only an `externalValue` has nothing to show.
+    if let Some(entry) = first.filter(|entry| !entry["value"].is_null()) {
+        return Some(BodyExample {
+            summary: entry["summary"].as_str().map(str::to_string),
+            value: entry["value"].clone(),
+        });
+    }
+    schema
+        .and_then(|schema| schema.get("example"))
+        .map(|value| BodyExample {
+            summary: None,
+            value: value.clone(),
+        })
 }
 
 fn body_field_names(service: &str, operation_id: &str) -> Option<&'static [BodyField]> {
@@ -2446,6 +2550,88 @@ paths:
         let body = operation(&svc, "do-thing").body.as_ref().expect("body");
         assert!(body.accepts_json());
         assert_eq!(body.file_content_type(), None);
+        assert!(body.json_schema.is_none());
+    }
+
+    #[test]
+    fn a_json_body_schema_is_inlined_with_its_first_example() {
+        let svc = service(
+            r##"
+openapi: 3.0.0
+info: { title: T }
+paths:
+  /thing:
+    post:
+      operationId: doThing
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                child:
+                  $ref: '#/components/schemas/Thing'
+                  description: The same again.
+            examples:
+              first: { $ref: '#/components/examples/Full' }
+              second: { value: { name: b } }
+components:
+  examples:
+    Full: { summary: Every field, value: { name: a, child: {} } }
+  schemas:
+    Thing:
+      type: object
+      description: A thing.
+      properties:
+        child: { $ref: '#/components/schemas/Thing' }
+"##,
+        );
+        let body = operation(&svc, "do-thing").body.as_ref().expect("body");
+        let schema = body.json_schema.as_ref().expect("schema");
+        let child = &schema["properties"]["child"];
+        // Inlined, with the key beside the `$ref` winning over the target's;
+        // inside it, the `$ref` to itself stays a `$ref`.
+        assert_eq!(child["description"].as_str(), Some("The same again."));
+        assert_eq!(
+            child["properties"]["child"]["$ref"].as_str(),
+            Some("#/components/schemas/Thing")
+        );
+        let example = body.example.as_ref().expect("example");
+        assert_eq!(example.summary.as_deref(), Some("Every field"));
+        assert_eq!(example.value["name"].as_str(), Some("a"));
+    }
+
+    #[test]
+    fn a_media_example_wins_over_the_schema_example() {
+        let body = |media: &str| {
+            let svc = service(&format!(
+                r#"
+openapi: 3.0.0
+info: {{ title: T }}
+paths:
+  /thing:
+    post:
+      operationId: doThing
+      requestBody:
+        content:
+          application/json:
+            schema: {{ type: object, example: {{ from: schema }} }}
+            {media}
+"#
+            ));
+            operation(&svc, "do-thing")
+                .body
+                .as_ref()
+                .and_then(|body| body.example.as_ref())
+                .map(|example| {
+                    example.value["from"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+        };
+        assert_eq!(body("example: { from: media }").as_deref(), Some("media"));
+        assert_eq!(body("").as_deref(), Some("schema"));
     }
 
     /// `deprecated: true` is the one thing a spec can say about an

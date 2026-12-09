@@ -490,7 +490,7 @@ fn line_text(line: &[&Piece], palette: &Palette) -> String {
 }
 
 /// The terminal's width, as clap would read it, capped at [`MAX_WIDTH`].
-fn page_width() -> usize {
+pub(crate) fn page_width() -> usize {
     let detected = std::env::var("COLUMNS")
         .ok()
         .and_then(|c| c.parse::<usize>().ok())
@@ -570,10 +570,16 @@ fn compact(cmd: Command, footer: &StyledStr) -> Command {
     let about = cmd
         .get_about()
         .map(|text| without_backticks(&text.to_string()));
+    // A command's own closing section — the request body for one that takes
+    // `--data` — stays, above the footer.
+    let after = match cmd.get_after_help() {
+        Some(own) => StyledStr::from(format!("{}\n\n{}", own.ansi(), footer.ansi())),
+        None => footer.clone(),
+    };
     let mut cmd = cmd
         .mut_args(plain_arg_help)
         .mut_subcommands(|sub| compact(sub, footer))
-        .after_help(footer.clone());
+        .after_help(after);
     if let Some(about) = about {
         cmd = cmd.about(about);
     }
@@ -706,6 +712,41 @@ mod tests {
             }
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    fn subcommand_help(path: &[&str]) -> String {
+        let mut cmd = for_parsing(app());
+        for name in path {
+            cmd = cmd
+                .find_subcommand(name)
+                .unwrap_or_else(|| panic!("no `{name}` command"))
+                .clone();
+        }
+        cmd.render_help().to_string()
+    }
+
+    #[test]
+    fn a_command_taking_data_shows_its_body_above_the_footer() {
+        let help = subcommand_help(&["tilesets", "create"]);
+        let body = help.find("Request body (--data):\n  name ").expect(&help);
+        let example = help
+            .find("Example (Vector tileset with a single datasource layer):")
+            .expect(&help);
+        let footer = help.find("Run mapbox --help for the global").expect(&help);
+        assert!(body < example && example < footer, "{help}");
+        assert!(help.contains("\n    layers "), "{help}");
+    }
+
+    #[test]
+    fn a_command_without_data_has_only_the_footer_after_its_options() {
+        let help = subcommand_help(&["styles", "list"]);
+        assert!(!help.contains("Request body"), "{help}");
+        assert!(
+            help.trim_end().ends_with(
+                "Run mapbox --help for the global options, which apply to every command."
+            ),
+            "{help}"
+        );
     }
 
     /// An API command's own `about` is its spec's title, which says which

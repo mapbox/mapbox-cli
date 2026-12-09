@@ -1066,6 +1066,8 @@ fn clone_argument(arg: &Argument) -> Argument {
         accepts_false: arg.accepts_false,
         env: arg.env.clone(),
         default: arg.default.clone(),
+        body_schema: arg.body_schema.clone(),
+        example: arg.example.clone(),
     }
 }
 

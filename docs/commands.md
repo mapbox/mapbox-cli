@@ -1332,22 +1332,26 @@ pieces of up to 300 MiB:
   can be minutes after the command returns, so until the last one is in,
   the branch holds part of the data.
 - `append` doesn't skip features already there. If a piece fails, wait
-  until `upload-status` says the pieces before it are `completed`, and a
-  few minutes more, since the failed one may still have been committed.
+  until `upload-status` says the pieces before it are `completed`, then
+  wait longer, since the failed one may still have been committed and a
+  large piece can take a while to ingest.
   Then compare the `feature_count` that `get-version` reports for the
   branch's version with the features sent, before sending anything again.
 
 An upload the API refuses with a `4xx`, such as a `422` for a format it
 can't ingest, ingested nothing. One that times out, loses its connection,
 or gets a `5xx` or `409` may still have been committed, and without its
-upload id there is no looking it up, so its error says to check the
-datasource's branches with `get` before running again: with `append`, a
-second upload adds the data twice. Ingestion continues after the command
-returns, and `upload-status` reports on it. If the answer already says
-the upload `failed` or needs a `retry`, the command exits with the error
-code `upload_failed`. If the file changes size while it is sent, the
-upload is committed with the bytes there were at the start, and the
-command exits with the error code `file_changed`.
+upload id there is no looking it up. With `append`, a second upload adds
+the data twice, so its error says to check the datasource's branches with
+`get` before running again; a new version appears only once the upload is
+ingested, which can take a while for a large file. With `overwrite`,
+running again is safe. Ingestion continues after the command returns, and
+`upload-status` reports on it. If the answer already says the upload
+`failed` or needs a `retry`, the command exits with the error code
+`upload_failed`. If the file changes size while it is sent, the command
+exits with the error code `file_changed`: a file that ran out before all
+of it was sent ingested nothing; otherwise the upload was committed with
+the bytes there were at the start.
 
 The upload has 15 minutes, or longer for a file over about 110 MB: its
 size at 1 Mbit/s. The other requests have 60 seconds. `--timeout` sets
@@ -6922,9 +6926,9 @@ faults and are not:
 | `invalid_file` | Input could not be read: a file named by `--file` or by `--data @<path>`, the file given to `datasources upload`, which is also refused when it is empty, or the file or stdin `datasources validate-geojson` checks, including a path there that is not a regular file. Also a `@<path>` that is not valid UTF-8, which a JSON body has to be. |
 | `invalid_geojson` | `datasources validate-geojson` found an invalid feature, or input it cannot read as GeoJSON. For an invalid feature, the message names its index, counted from 0. |
 | `file_too_large` | The file given to `datasources upload` is over the size it can upload, now 300 MiB. Nothing was sent. |
-| `file_changed` | The file given to `datasources upload` changed size while it was sent. The upload was committed with the bytes there were at the start; `next_actions` names its `upload-status`. |
+| `file_changed` | The file given to `datasources upload` changed size while it was sent. If it shrank before all of it was sent, the request ended early and nothing was ingested. Otherwise the upload was committed with the bytes there were at the start, and `next_actions` names its `upload-status`. |
 | `upload_failed` | `datasources upload` committed, and the answer says the upload `failed` or needs a `retry`. The message carries the API's reason. |
-| `unexpected_response` | `datasources upload` got a 2xx answer it can't use. A body that isn't JSON means the upload was committed anyway, so check the datasource's branches with `get` rather than running the command again. An upload of another type than `singlepart` means nothing was ingested. |
+| `unexpected_response` | `datasources upload` got a 2xx answer it can't use. A body that isn't JSON or has no upload id means the upload was committed anyway, so check the datasource's branches with `get` rather than running the command again. An upload of another type than `singlepart` means nothing was ingested. |
 | `binary_response` | The response was bytes and stdout is a terminal. Redirect it to a file. |
 | `missing_subcommand` | A command group was named with no operation. |
 | `cancelled` | A delete was declined at the confirmation prompt, and nothing was sent; or `workflow run` was interrupted (Ctrl-C, or on Unix SIGTERM or SIGHUP), and the steps after the current one did not run. |

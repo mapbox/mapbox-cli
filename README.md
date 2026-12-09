@@ -113,8 +113,8 @@ means no.
 Set `MAPBOX_CLI_NO_AGENT_SETUP=1` to skip both questions.
 
 On macOS and Linux, `install.sh` also offers to install the
-[Tilesets CLI](https://github.com/mapbox/tilesets-cli), which only
-`mapbox tilesets-cli` needs. `MAPBOX_INSTALL_TILESETS=yes` or `no` answers
+[Tilesets CLI](https://github.com/mapbox/tilesets-cli), which only the
+deprecated `mapbox tilesets-cli` needs. `MAPBOX_INSTALL_TILESETS=yes` or `no` answers
 that question in advance; with no terminal, the answer is no. To install
 without being asked anything:
 
@@ -265,8 +265,8 @@ all, the same shape `mapbox usage` already has, see
 A command group is not the same thing as a spec file: which one an operation
 belongs to is decided per operation. So `sprites` and `tilesets` are each
 assembled from operations declared by the Styles, Tilesets API v2, Raster
-Tiles and Vector Tiles specs. `mapbox tilesets` is also unrelated to `mapbox tilesets-cli`,
-which proxies to the separate Python tool.
+Tiles and Vector Tiles specs. `mapbox tilesets` is native; the deprecated
+`mapbox tilesets-cli` proxies to the separate Python tool.
 
 An operation can nest one level deeper where a group reads better, as in
 `mapbox styles draft get`, `draft update` and `draft delete`.
@@ -281,7 +281,8 @@ mapbox styles create --data '{"name": "My Style", "version": 8, ...}'
 Groups are assigned per operation, not per spec file, so `sprites` and
 `tilesets` each collect operations from several specs. A few nest one level
 deeper where that reads better, as in `mapbox styles draft get`.
-`mapbox tilesets` is unrelated to [`mapbox tilesets-cli`](#tileset-cli).
+`mapbox tilesets` replaces the deprecated [`mapbox tilesets-cli`](#tileset-cli)
+proxy, together with `mapbox datasources`.
 
 [docs/commands.md](./docs/commands.md) lists every command with its
 parameters and sample output.
@@ -376,6 +377,14 @@ IDs are not completed, since that would mean an API request mid-keystroke.
 
 ### Tileset CLI
 
+> **Deprecated since 1.2.0.** Use `mapbox tilesets` and `mapbox datasources`
+> instead, which run on every platform without Python. `mapbox tilesets-cli`
+> keeps working, prints a notice naming the replacement for each command,
+> and will be removed in the next major version. `delete-source`,
+> `upload-raster-source`, `list-activity` and `estimate-area` have no
+> replacement yet. See [the command
+> mapping](./docs/commands.md#replacing-mapbox-tilesets-cli).
+
 ```sh
 mapbox tilesets-cli list <USERNAME>
 mapbox tilesets-cli upload-source <USERNAME> <SOURCE_ID> data.geojson.ld
@@ -387,8 +396,6 @@ CLI](https://github.com/mapbox/tilesets-cli):
 ```sh
 pipx install mapbox-tilesets       # Python 3.10+
 ```
-
-For Tilesets API v2, use `mapbox tilesets`.
 
 It uses the same token as every other command. `--output` and `--yes` don't
 apply here; `tilesets` has its own flags, so use `--force`/`-f` for its

@@ -22,6 +22,16 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- `mapbox tilesets-cli` is deprecated and will be removed in the next major
+  version. Use `mapbox tilesets` and `mapbox datasources` instead. Until
+  then it works as before: each run prints a notice to stderr naming the
+  replacement for the command it forwards, and stdout and the exit code
+  are unchanged. `--schema` marks it `deprecated`, and `commands search`
+  ranks it below the native commands. `delete-source`,
+  `upload-raster-source`, `list-activity` and `estimate-area` have no
+  replacement yet, so a script using them has only the proxy until then.
+  The mapping is in
+  [docs/commands.md](docs/commands.md#replacing-mapbox-tilesets-cli).
 - New `mapbox datasources upload <id> <file>` uploads a file to a
   datasource, creating the datasource first if it doesn't exist. The file
   goes up in one request, which commits it, and the upload's state is

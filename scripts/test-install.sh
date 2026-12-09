@@ -1181,7 +1181,8 @@ run_interactive n && status=0 || status=$?
 expect_status 0 "$status" 'a declined extra is not an install failure'
 expect_file "${BIN_DIR}/mapbox" 'mapbox is installed'
 expect_out 'Install the Tilesets CLI too?' 'asks'
-expect_out 'Only the mapbox tilesets-cli command needs it' 'says which command needs it'
+expect_out 'Only the deprecated mapbox tilesets-cli command needs it' 'says which command needs it'
+expect_out 'mapbox tilesets and mapbox datasources' 'points to the native commands'
 expect_order 'Installed mapbox 9.9.9' 'Install the Tilesets CLI too?' \
     'reports the finished install before the question, not after'
 expect_order 'Install the Tilesets CLI too?' 'is ready.' 'and the summary after it'

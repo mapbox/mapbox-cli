@@ -1457,7 +1457,10 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
     // command that was typed, not about how it turns out. `--dry-run` warns
     // too — a command on its way out is exactly what a preview should
     // mention.
-    if let Some(path) = typed_path(matches) {
+    //
+    // `tilesets-cli` warns in its own arm below, where the command it forwards
+    // is known.
+    if let Some(path) = typed_path(matches).filter(|path| path != tilesets_cli::COMMAND) {
         deprecation::warn_command(&path);
     }
 
@@ -1490,6 +1493,8 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
         // other command resolves one, then injected into its environment
         // rather than its argv (see `tilesets_cli`'s module docs for why).
         Some((tilesets_cli::COMMAND, tilesets_matches)) => {
+            let forwarded = tilesets_cli::forwarded_args(tilesets_matches);
+            tilesets_cli::warn_deprecated(&forwarded);
             tilesets_cli::warn_output_ignored(matches);
             tilesets_cli::warn_yes_ignored(matches);
             let token = tilesets_cli::token_for_child(matches, use_login, || {
@@ -1521,7 +1526,6 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
                     "mapbox --use-login tilesets-cli ...",
                 );
             }
-            let forwarded = tilesets_cli::forwarded_args(tilesets_matches);
             tilesets_cli::warn_about_misplaced_globals(&forwarded);
             tilesets_cli::run(&forwarded, token, debug)?
         }
@@ -3299,9 +3303,33 @@ mod tests {
         }
     }
 
-    /// The check above is vacuous while the table is empty, so this pins the
-    /// thing it relies on: that the set really is canonical names only, and
-    /// really does reject the two shapes that look valid.
+    /// The `tilesets-cli` notice sends people to these, so each must be a
+    /// command they can type. Flags after it, as in `list-jobs --limit 1`,
+    /// are not part of the path.
+    #[test]
+    fn every_tilesets_cli_replacement_is_a_typeable_path() {
+        let specs = bundled_specs();
+        let paths = typeable_paths(&build_app(&specs));
+
+        for (name, replacement) in tilesets_cli::REPLACEMENTS {
+            let Some(replacement) = replacement else {
+                continue;
+            };
+            let path = replacement
+                .split(' ')
+                .take_while(|word| !word.starts_with('-'))
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                paths.contains(&path),
+                "`tilesets {name}` points to `mapbox {path}`, which is not a command"
+            );
+        }
+    }
+
+    /// Pins what `every_deprecated_command_is_a_typeable_path` relies on: that
+    /// the set really is canonical names only, and really does reject the two
+    /// shapes that look valid.
     #[test]
     fn the_typeable_paths_are_canonical_names_only() {
         let specs = bundled_specs();

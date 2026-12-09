@@ -708,11 +708,14 @@ Windows 11 on Arm has and Windows 10 on Arm does not.
         if ($env:MAPBOX_TILESETS_CLI) {
             Write-Ok "Found Tilesets CLI: $env:MAPBOX_TILESETS_CLI (MAPBOX_TILESETS_CLI)"
         } else {
-            Write-Skip 'Tilesets CLI skipped: only the mapbox tilesets-cli command needs it, and it does not work natively here.'
+            Write-Skip 'Tilesets CLI skipped: only the deprecated mapbox tilesets-cli command needs it, and it does not work natively here.'
             Write-Host '    Run that command from WSL, or point the CLI at a tilesets of your own,'
             Write-Host '    such as a wrapper that shells into WSL:'
             Write-Host ''
             Write-Host "        `$env:MAPBOX_TILESETS_CLI = 'C:\path\to\tilesets.cmd'"
+            Write-Host ''
+            # Not in `launch_failed`: the deprecation notice before it says so.
+            Write-Host '    Or use mapbox tilesets and mapbox datasources instead; they work natively.'
         }
 
         # --- Coding agent skill ----------------------------------------------

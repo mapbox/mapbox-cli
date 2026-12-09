@@ -587,18 +587,24 @@ fn the_passthrough_is_described_when_the_flag_comes_first() {
     let command = &commands(&value)[0];
     assert_eq!(command["kind"], "passthrough");
     assert_eq!(command["forwards_to"], "tilesets");
+    assert_eq!(command["deprecated"], true);
 }
 
 /// Commands whose deprecation has already been looked at: the spec marks
-/// the endpoint deprecated, and the decision was to keep exposing it with a
-/// warning.
+/// the endpoint deprecated, or this CLI retires the command, and the decision
+/// was to keep exposing it with a warning.
 ///
-/// Empty today, and it is the place the triage decision goes — the same
-/// shape `WITHHELD_OPERATIONS` uses for the other answer, which is to stop
+/// It is the place the triage decision goes — the same shape
+/// `WITHHELD_OPERATIONS` uses for the other answer, which is to stop
 /// exposing the command at all. The reasoning belongs in a comment on the
 /// entry: an entry here is the record, so a bare string is a decision nobody
 /// can check later.
-const TRIAGED_DEPRECATIONS: &[&str] = &[];
+const TRIAGED_DEPRECATIONS: &[&str] = &[
+    // Retired by this CLI, not by a spec: the native `tilesets` and
+    // `datasources` commands replace the Python CLI it forwards to. It keeps
+    // working until the next major version removes it.
+    "tilesets-cli",
+];
 
 /// `deprecated` is absent rather than `false` on everything currently
 /// shipped, which is what lets a caller read its presence as the whole

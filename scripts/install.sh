@@ -1215,7 +1215,7 @@ tilesets_step() {
     elif have_tty; then
         # mapbox is already on disk and has answered --version by now, and the
         # step lines above say so: this is an extra, offered as one.
-        answer="$(ask "  ${ACCENT}${BOLD}${MARK_ASK}${RESET} ${BOLD}Install the Tilesets CLI too?${RESET} ${DIM}Only the${RESET} ${ACCENT}mapbox tilesets-cli${RESET} ${DIM}command needs it. [y/N]${RESET} ")" ||
+        answer="$(ask "  ${ACCENT}${BOLD}${MARK_ASK}${RESET} ${BOLD}Install the Tilesets CLI too?${RESET} ${DIM}Only the deprecated${RESET} ${ACCENT}mapbox tilesets-cli${RESET} ${DIM}command needs it. [y/N]${RESET} ")" ||
             answer=''
         if is_yes "$answer"; then
             answer=yes
@@ -1231,7 +1231,8 @@ tilesets_step() {
     fi
 
     if [ "$answer" != yes ]; then
-        step_skip "Tilesets CLI is not installed. Only the ${ACCENT}mapbox tilesets-cli${RESET} command needs it."
+        step_skip "Tilesets CLI is not installed. Only the deprecated ${ACCENT}mapbox tilesets-cli${RESET} command needs it."
+        step_detail "Use ${ACCENT}mapbox tilesets${RESET} and ${ACCENT}mapbox datasources${RESET} instead; they need nothing extra."
         step_detail "${DIM}Install it later with: pipx install mapbox-tilesets${RESET}"
         return
     fi

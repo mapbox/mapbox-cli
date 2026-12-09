@@ -573,6 +573,11 @@ fn render_body(
         tilesets_cli::COMMAND
     ));
     out.push_str(&format!(
+        "`mapbox {cmd}` is deprecated. Use `mapbox tilesets` and `mapbox datasources` \
+         instead; each `{cmd}` run names the replacement for its command on stderr.\n\n",
+        cmd = tilesets_cli::COMMAND,
+    ));
+    out.push_str(&format!(
         "`mapbox {cmd}` forwards everything after the subcommand name, verbatim, to the \
          separately-installed `{binary}` binary from the Python package `mapbox-tilesets`. \
          Two consequences that catch everyone:\n\n\

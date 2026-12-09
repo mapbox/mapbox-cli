@@ -183,6 +183,40 @@ fn the_childs_exit_code_becomes_the_proxys() {
     assert_eq!(output.status.code(), Some(STUB_EXIT));
 }
 
+/// The deprecation notice goes to stderr only, once, and names the command
+/// that replaces the one forwarded. The child still runs as before.
+#[test]
+fn the_deprecation_notice_names_the_replacement_and_changes_nothing_else() {
+    let stub = stub_for("deprecated");
+    let output = run(
+        &stub,
+        &[
+            TOKEN[0],
+            TOKEN[1],
+            "-o",
+            "json",
+            "tilesets-cli",
+            "view-source",
+            "someone",
+            "a-source",
+        ],
+    );
+
+    let err = stderr(&output);
+    assert_eq!(err.matches("has been deprecated").count(), 1, "{err}");
+    assert!(
+        err.contains("Use `mapbox datasources get` instead."),
+        "{err}"
+    );
+    assert!(
+        !stdout(&output).contains("deprecated"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(args_seen(&output), ["view-source", "someone", "a-source"]);
+    assert_eq!(output.status.code(), Some(STUB_EXIT));
+}
+
 /// The security property from Diagram 3: a token on a command line is readable
 /// by any other local user through `ps`, so it must travel in the environment.
 #[test]

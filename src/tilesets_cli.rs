@@ -34,6 +34,7 @@
 //!
 //! [`mapbox-tilesets`]: https://github.com/mapbox/tilesets-cli
 
+use crate::deprecation;
 use anyhow::{anyhow, Error, Result};
 use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -178,9 +179,10 @@ pub fn warn_yes_ignored(matches: &ArgMatches) {
 
 pub fn command() -> Command {
     Command::new(COMMAND)
-        .about("Run the separate Tilesets CLI: upload data, publish tilesets")
+        .about("[deprecated] Tilesets CLI: upload data, publish tilesets")
         .long_about(format!(
-            "Forward arguments to the Mapbox Tilesets CLI, the command-line client for \
+            "[deprecated] Use `mapbox tilesets` and `mapbox datasources` instead.\n\n\
+             Forward arguments to the Mapbox Tilesets CLI, the command-line client for \
              Mapbox Tiling Service (MTS): upload GeoJSON as a tileset source, validate a \
              recipe, create and publish a tileset, and check on its jobs. It also lists, \
              updates and deletes tilesets and tileset sources.\n\n\
@@ -212,6 +214,65 @@ pub fn command() -> Command {
                 .value_parser(clap::value_parser!(OsString))
                 .help("Arguments passed through to `tilesets` unchanged"),
         )
+}
+
+/// Each Python `tilesets` command and the native command that replaces it,
+/// from the V2 Scope mapping. `None` is a command no public endpoint covers
+/// yet.
+///
+/// The native commands run on Tilesets API v2 and the Interlaken API, so a
+/// replacement is the closest command, not always a drop-in for a v1
+/// tileset or source.
+pub(crate) const REPLACEMENTS: &[(&str, Option<&str>)] = &[
+    ("add-source", Some("datasources upload")),
+    ("create", Some("tilesets create")),
+    ("delete", Some("tilesets delete")),
+    ("delete-changeset", Some("datasources set-branch")),
+    ("delete-source", None),
+    ("estimate-area", None),
+    ("job", Some("tilesets get-job")),
+    ("jobs", Some("tilesets list-jobs")),
+    ("list", Some("tilesets list")),
+    ("list-activity", None),
+    ("list-sources", Some("datasources list")),
+    ("publish", Some("tilesets publish")),
+    ("publish-changesets", Some("tilesets publish")),
+    ("status", Some("tilesets list-jobs --limit 1")),
+    ("tilejson", Some("tilesets get-tilejson")),
+    ("update", Some("tilesets update")),
+    ("update-recipe", Some("tilesets update-recipe")),
+    ("upload-changeset", Some("datasources upload")),
+    ("upload-raster-source", None),
+    ("upload-source", Some("datasources upload")),
+    ("validate-recipe", Some("tilesets validate-recipe")),
+    ("validate-source", Some("datasources validate-geojson")),
+    ("view-changeset", Some("datasources get-version")),
+    ("view-recipe", Some("tilesets get-recipe")),
+    ("view-source", Some("datasources get")),
+];
+
+/// Says this command is deprecated, and what to run instead of the command
+/// it forwards.
+pub fn warn_deprecated(forwarded: &[OsString]) {
+    deprecation::warn_command_with(COMMAND, &replacement_advice(forwarded));
+}
+
+/// Only a known command name is echoed: the first forwarded word can be
+/// anything, a token included.
+fn replacement_advice(forwarded: &[OsString]) -> String {
+    let word = forwarded
+        .iter()
+        .map(|arg| arg.to_string_lossy())
+        .find(|arg| !arg.starts_with('-'));
+    let known = word.and_then(|word| REPLACEMENTS.iter().find(|(name, _)| *name == word));
+    match known {
+        Some((_, Some(replacement))) => format!("Use `mapbox {replacement}` instead."),
+        Some((name, None)) => format!(
+            "`{name}` has no `mapbox` command yet. Other `tilesets` commands \
+             moved to `mapbox tilesets` and `mapbox datasources`."
+        ),
+        None => "Use `mapbox tilesets` and `mapbox datasources` instead.".to_string(),
+    }
 }
 
 /// Rewrites argv so that nothing after the `tilesets-cli` subcommand is parsed
@@ -1097,5 +1158,98 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("Could not run"), "{msg}");
         assert!(!msg.contains("pipx"), "{msg}");
+    }
+
+    fn advice(args: &[&str]) -> String {
+        replacement_advice(&args.iter().map(OsString::from).collect::<Vec<_>>())
+    }
+
+    /// Telemetry's list is the Python CLI's own command list, so a command
+    /// missing here is one the notice can say nothing specific about.
+    #[test]
+    fn every_python_command_has_a_replacement_entry() {
+        let mut ours: Vec<&str> = REPLACEMENTS.iter().map(|(name, _)| *name).collect();
+        ours.sort_unstable();
+        let mut python = crate::telemetry_event::TILESETS_COMMANDS.to_vec();
+        python.sort_unstable();
+        assert_eq!(ours, python);
+    }
+
+    /// `docs/commands.md` keeps a hand-written copy of this table, so every
+    /// row is held to it: the notice and the page can't disagree.
+    #[test]
+    fn the_documented_mapping_matches_the_notice() {
+        let page = include_str!("../docs/commands.md");
+        let section = page
+            .split("#### Replacing `mapbox tilesets-cli`")
+            .nth(1)
+            .expect("docs/commands.md has the mapping section");
+        let rows = section
+            .lines()
+            .skip_while(|line| !line.starts_with('|'))
+            .take_while(|line| line.starts_with('|'))
+            .skip(2);
+
+        let mut documented = Vec::new();
+        for row in rows {
+            let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
+            let replacement = cells[1]
+                .strip_prefix("`mapbox ")
+                .and_then(|cell| cell.strip_suffix('`'))
+                .map(str::to_string);
+            for name in cells[0].split(", ") {
+                documented.push((name.trim_matches('`').to_string(), replacement.clone()));
+            }
+        }
+        let mut ours: Vec<(String, Option<String>)> = REPLACEMENTS
+            .iter()
+            .map(|(name, replacement)| (name.to_string(), replacement.map(str::to_string)))
+            .collect();
+        documented.sort();
+        ours.sort();
+        assert_eq!(documented, ours);
+    }
+
+    #[test]
+    fn a_replaced_command_names_its_replacement() {
+        assert_eq!(
+            advice(&["upload-source", "user", "src", "data.geojson"]),
+            "Use `mapbox datasources upload` instead."
+        );
+        assert_eq!(
+            advice(&["view-recipe", "user.tileset"]),
+            "Use `mapbox tilesets get-recipe` instead."
+        );
+    }
+
+    #[test]
+    fn a_command_with_no_replacement_says_so() {
+        let notice = advice(&["delete-source", "user", "src"]);
+        assert!(
+            notice.starts_with("`delete-source` has no `mapbox` command yet."),
+            "{notice}"
+        );
+        assert!(!notice.contains("Use `"), "{notice}");
+    }
+
+    /// A flag ahead of the command, such as `--help`, doesn't name it.
+    #[test]
+    fn the_command_is_the_first_word_that_is_not_a_flag() {
+        let generic = "Use `mapbox tilesets` and `mapbox datasources` instead.";
+        assert_eq!(
+            advice(&["--verbose", "jobs", "user.tileset"]),
+            "Use `mapbox tilesets list-jobs` instead."
+        );
+        assert_eq!(advice(&["--help"]), generic);
+        assert_eq!(advice(&[]), generic);
+    }
+
+    #[test]
+    fn an_unknown_word_is_not_echoed() {
+        let notice = advice(&[FAKE_TOKEN, "list"]);
+        assert_eq!(
+            notice,
+            "Use `mapbox tilesets` and `mapbox datasources` instead."
+        );
     }
 }

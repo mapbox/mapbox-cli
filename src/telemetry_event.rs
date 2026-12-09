@@ -119,7 +119,7 @@ const COORDINATES: &[&str] = &["lon", "lat", "longitude", "latitude", "x", "y", 
 /// The Python `tilesets` CLI's own commands (`mapbox_tilesets/scripts/cli.py`).
 /// A forwarded first word outside this list is recorded as `other`, since it
 /// is whatever the user typed.
-const TILESETS_COMMANDS: &[&str] = &[
+pub(crate) const TILESETS_COMMANDS: &[&str] = &[
     "add-source",
     "create",
     "delete",

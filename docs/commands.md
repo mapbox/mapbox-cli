@@ -6728,6 +6728,13 @@ Steps
 
 ### `mapbox tilesets-cli <args…>`
 
+> **Deprecated since 1.2.0**, and removed in the next major version. Use
+> `mapbox tilesets` and `mapbox datasources` instead: see [Replacing `mapbox
+> tilesets-cli`](#replacing-mapbox-tilesets-cli). Until it is removed it
+> works as before, and each run prints a notice to stderr naming the
+> replacement for the command it forwards. stdout and the exit code are
+> unchanged. Four commands have no replacement yet; the table lists them.
+
 Forwards everything verbatim to the separately installed `tilesets` binary
 (PyPI `mapbox-tilesets`). On Unix it `exec`s, so this process is replaced and
 never sees the child's output.
@@ -6787,6 +6794,36 @@ The fix is `--output json` upstream in
 [mapbox/tilesets-cli](https://github.com/mapbox/tilesets-cli); this CLI
 does not translate the flag itself, by design, to avoid masking upstream's
 own output contract.
+
+#### Replacing `mapbox tilesets-cli`
+
+The native commands run on Tilesets API v2 and the Interlaken API, on every
+platform and without Python. Their arguments differ from the Python
+commands', so check each one's section before swapping it into a script.
+A replacement is the closest command, not always a drop-in for a v1
+tileset or source.
+
+| `tilesets` command | Use instead |
+| --- | --- |
+| `list` | `mapbox tilesets list` |
+| `create` | `mapbox tilesets create` |
+| `update` | `mapbox tilesets update` |
+| `delete` | `mapbox tilesets delete` |
+| `view-recipe` | `mapbox tilesets get-recipe` |
+| `update-recipe` | `mapbox tilesets update-recipe` |
+| `validate-recipe` | `mapbox tilesets validate-recipe` |
+| `publish`, `publish-changesets` | `mapbox tilesets publish` |
+| `jobs` | `mapbox tilesets list-jobs` |
+| `status` | `mapbox tilesets list-jobs --limit 1` |
+| `job` | `mapbox tilesets get-job` |
+| `tilejson` | `mapbox tilesets get-tilejson` |
+| `list-sources` | `mapbox datasources list` |
+| `view-source` | `mapbox datasources get` |
+| `view-changeset` | `mapbox datasources get-version` |
+| `upload-source`, `add-source`, `upload-changeset` | `mapbox datasources upload` |
+| `delete-changeset` | `mapbox datasources set-branch` |
+| `validate-source` | `mapbox datasources validate-geojson` |
+| `delete-source`, `upload-raster-source`, `list-activity`, `estimate-area` | No `mapbox` command yet |
 
 ---
 

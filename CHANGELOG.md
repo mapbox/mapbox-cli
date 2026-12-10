@@ -26,11 +26,9 @@ that may never merge. They are not releases and are not listed here.
   `mapbox tilesets` and `mapbox datasources` commands. Running it fails with
   the `usage` error code and exit code 2, and names the command that
   replaces the one typed, such as `mapbox datasources upload` for
-  `upload-source`. `delete-source`, `upload-raster-source`, `list-activity`
-  and `estimate-area` have no `mapbox` command yet. `--schema` no longer has
-  the `passthrough` kind or the `forwards_to` and `note` fields, which only
-  this command used, and `auth whoami` no longer notes `MapboxAccessToken`,
-  since nothing reads it.
+  `upload-source`. `--schema` no longer has the `passthrough` kind or the
+  `forwards_to` and `note` fields, which only this command used, and
+  `auth whoami` no longer notes `MapboxAccessToken`, since nothing reads it.
 - **Breaking**: `install.sh` no longer offers to install the Python Tilesets
   CLI, and `install.ps1` no longer mentions it. `MAPBOX_INSTALL_TILESETS` is
   ignored.

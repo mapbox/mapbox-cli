@@ -15,37 +15,32 @@ use std::ffi::OsString;
 pub const COMMAND: &str = "tilesets-cli";
 
 /// Each Python `tilesets` command and the native command that replaces it.
-/// `None` is a command no public endpoint covers yet.
 ///
 /// The native commands run on Tilesets API v2 and the Interlaken API, so a
 /// replacement is the closest command, not always a drop-in for a v1
 /// tileset or source.
-pub(crate) const REPLACEMENTS: &[(&str, Option<&str>)] = &[
-    ("add-source", Some("datasources upload")),
-    ("create", Some("tilesets create")),
-    ("delete", Some("tilesets delete")),
-    ("delete-changeset", Some("datasources set-branch")),
-    ("delete-source", None),
-    ("estimate-area", None),
-    ("job", Some("tilesets get-job")),
-    ("jobs", Some("tilesets list-jobs")),
-    ("list", Some("tilesets list")),
-    ("list-activity", None),
-    ("list-sources", Some("datasources list")),
-    ("publish", Some("tilesets publish")),
-    ("publish-changesets", Some("tilesets publish")),
-    ("status", Some("tilesets list-jobs --limit 1")),
-    ("tilejson", Some("tilesets get-tilejson")),
-    ("update", Some("tilesets update")),
-    ("update-recipe", Some("tilesets update-recipe")),
-    ("upload-changeset", Some("datasources upload")),
-    ("upload-raster-source", None),
-    ("upload-source", Some("datasources upload")),
-    ("validate-recipe", Some("tilesets validate-recipe")),
-    ("validate-source", Some("datasources validate-geojson")),
-    ("view-changeset", Some("datasources get-version")),
-    ("view-recipe", Some("tilesets get-recipe")),
-    ("view-source", Some("datasources get")),
+pub(crate) const REPLACEMENTS: &[(&str, &str)] = &[
+    ("add-source", "datasources upload"),
+    ("create", "tilesets create"),
+    ("delete", "tilesets delete"),
+    ("delete-changeset", "datasources set-branch"),
+    ("job", "tilesets get-job"),
+    ("jobs", "tilesets list-jobs"),
+    ("list", "tilesets list"),
+    ("list-sources", "datasources list"),
+    ("publish", "tilesets publish"),
+    ("publish-changesets", "tilesets publish"),
+    ("status", "tilesets list-jobs --limit 1"),
+    ("tilejson", "tilesets get-tilejson"),
+    ("update", "tilesets update"),
+    ("update-recipe", "tilesets update-recipe"),
+    ("upload-changeset", "datasources upload"),
+    ("upload-source", "datasources upload"),
+    ("validate-recipe", "tilesets validate-recipe"),
+    ("validate-source", "datasources validate-geojson"),
+    ("view-changeset", "datasources get-version"),
+    ("view-recipe", "tilesets get-recipe"),
+    ("view-source", "datasources get"),
 ];
 
 /// The error to report in place of `err`, when `err` is clap refusing
@@ -66,8 +61,7 @@ pub fn removed(err: &clap::Error, argv: &[OsString]) -> Option<CliError> {
     Some(replacement(after))
 }
 
-/// Only a known command name is echoed: the first word can be anything, a
-/// token included.
+/// Nothing typed is echoed: the first word can be anything, a token included.
 fn replacement(args: &[OsString]) -> CliError {
     let word = args
         .iter()
@@ -75,13 +69,9 @@ fn replacement(args: &[OsString]) -> CliError {
         .find(|arg| !arg.starts_with('-'));
     let known = word.and_then(|word| REPLACEMENTS.iter().find(|(name, _)| *name == word));
     let remedy = match known {
-        Some((_, Some(replacement))) => Remedy::default()
+        Some((_, replacement)) => Remedy::default()
             .with_fix(&format!("Use `mapbox {replacement}` instead."))
             .with_action(Some(format!("mapbox {replacement} --help"))),
-        Some((name, None)) => Remedy::default().with_fix(&format!(
-            "`{name}` has no `mapbox` command yet. Other `tilesets` commands moved to \
-             `mapbox tilesets` and `mapbox datasources`."
-        )),
         None => Remedy::default().with_fix("Use `mapbox tilesets` and `mapbox datasources`."),
     };
     CliError::new("usage", format!("`mapbox {COMMAND}` has been removed.")).with_remedy(remedy)
@@ -134,17 +124,11 @@ mod tests {
         for (name, replacement) in REPLACEMENTS {
             let err = removed_for(&[name, "user.tileset"]);
             assert_eq!(err.code, "usage");
-            let fix = err.fix.expect("a fix");
-            match replacement {
-                Some(replacement) => {
-                    assert_eq!(fix, format!("Use `mapbox {replacement}` instead."));
-                    assert_eq!(err.next_actions, [format!("mapbox {replacement} --help")]);
-                }
-                None => {
-                    assert!(fix.starts_with(&format!("`{name}` has no `mapbox` command yet.")));
-                    assert!(err.next_actions.is_empty());
-                }
-            }
+            assert_eq!(
+                err.fix.as_deref(),
+                Some(format!("Use `mapbox {replacement}` instead.").as_str())
+            );
+            assert_eq!(err.next_actions, [format!("mapbox {replacement} --help")]);
         }
     }
 

@@ -3263,9 +3263,6 @@ mod tests {
         let paths = typeable_paths(&build_app(&specs));
 
         for (name, replacement) in tilesets_cli::REPLACEMENTS {
-            let Some(replacement) = replacement else {
-                continue;
-            };
             let path = replacement
                 .split(' ')
                 .take_while(|word| !word.starts_with('-'))

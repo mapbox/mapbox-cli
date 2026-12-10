@@ -22,10 +22,7 @@ use clap::{ArgMatches, Command};
 use crate::spec::ServiceSpec;
 use crate::{
     auth, completion, confirm, executor, http, output, run_history, run_log, telemetry_event,
-    tilesets_cli,
 };
-
-const TILESETS: &str = tilesets_cli::COMMAND;
 
 /// How the command line was answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,15 +220,10 @@ pub fn set_parsed(
         with_record(|record| record.finished = true);
         return;
     }
-    let mut args = vec![];
-    let mut fields = vec![];
-    // The removed command's words are whatever was typed, a token included.
-    if path.first().map(String::as_str) != Some(TILESETS) {
-        let numeric = numeric_args(specs, &path);
-        args.extend(given_args(leaf_command, leaf_matches, &numeric, false));
-        args.extend(given_args(app, matches, &[], true));
-        fields = body_fields(specs, &path);
-    }
+    let numeric = numeric_args(specs, &path);
+    let mut args = given_args(leaf_command, leaf_matches, &numeric, false);
+    args.extend(given_args(app, matches, &[], true));
+    let fields = body_fields(specs, &path);
     let options = options(matches, leaf_matches);
     let candidates = parsed_token_candidates(matches);
     with_record(|record| {

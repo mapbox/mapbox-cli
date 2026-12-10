@@ -925,8 +925,7 @@ fn build_app(specs: &[ServiceSpec]) -> Command {
 
     app = app.subcommand(account_usage::command());
 
-    app = app.subcommand(workflow::command());
-    app.subcommand(tilesets_cli::command())
+    app.subcommand(workflow::command())
 }
 
 /// Every command in `cmd` that can be run, paired with the path of names
@@ -940,10 +939,7 @@ fn build_app(specs: &[ServiceSpec]) -> Command {
 #[cfg(test)]
 fn leaf_commands<'a>(cmd: &'a Command, prefix: &[String]) -> Vec<(Vec<String>, &'a Command)> {
     let mut out = vec![];
-    for child in cmd
-        .get_subcommands()
-        .filter(|c| c.get_name() != "help" && !c.is_hide_set())
-    {
+    for child in cmd.get_subcommands().filter(|c| c.get_name() != "help") {
         let mut path = prefix.to_vec();
         path.push(child.get_name().to_string());
         if child.get_subcommands().any(|c| c.get_name() != "help") {
@@ -1068,13 +1064,20 @@ fn cli() -> u8 {
         // what running it would need. `schema::requested` offers the line to
         // a copy of the tree that requires nothing, and lets clap — not a
         // scan of argv — say whether `--schema` was really what was written.
-        Err(e) => match schema::requested(&app, raw_argv.clone()) {
-            Some(matches) => return emit_schema(&app, &specs, &matches),
-            None => {
+        Err(e) => {
+            if let Some(removed) = tilesets_cli::removed(&e, &raw_argv) {
                 run_record::set_unparsed(&app, &raw_argv, e.kind());
-                return report_parse_result(e, &raw_argv);
+                output::emit_error(Mode::early(&raw_argv), &removed.into());
+                return 2;
             }
-        },
+            match schema::requested(&app, raw_argv.clone()) {
+                Some(matches) => return emit_schema(&app, &specs, &matches),
+                None => {
+                    run_record::set_unparsed(&app, &raw_argv, e.kind());
+                    return report_parse_result(e, &raw_argv);
+                }
+            }
+        }
     };
 
     if let Err(e) = commands::check_query(&matches) {
@@ -1085,9 +1088,8 @@ fn cli() -> u8 {
 
     // Before anything resolves a token: describing a command makes no
     // request, and asking for a login first would be a poor way to answer a
-    // question about what a login is for. The removed command has nothing to
-    // describe, so it answers with its replacement instead.
-    if matches.get_flag(schema::ARG) && matches.subcommand_name() != Some(tilesets_cli::COMMAND) {
+    // question about what a login is for.
+    if matches.get_flag(schema::ARG) {
         return emit_schema(&app, &specs, &matches);
     }
 
@@ -1478,9 +1480,6 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
     }
 
     match matches.subcommand() {
-        // Ahead of the generic service arm, which would otherwise catch this
-        // as an unknown service.
-        Some((tilesets_cli::COMMAND, removed)) => tilesets_cli::run(removed)?,
         // Also ahead of the generic service arm, which would otherwise reach
         // its `expect("unknown service")` and panic. Nothing is loaded for it:
         // it reads the command tree already in memory and writes files, makes
@@ -3279,8 +3278,8 @@ mod tests {
         }
     }
 
-    /// The check above is vacuous while the table is empty, so this pins the
-    /// thing it relies on: that the set really is canonical names only, and
+    /// `every_deprecated_command_is_a_typeable_path` is vacuous while the
+    /// table is empty, so this pins the thing it relies on: that the set really is canonical names only, and
     /// really does reject the two shapes that look valid.
     #[test]
     fn the_typeable_paths_are_canonical_names_only() {

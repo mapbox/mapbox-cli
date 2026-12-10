@@ -87,28 +87,44 @@ fn the_json_error_carries_the_replacement_as_a_next_action() {
     );
 }
 
-/// Flags that used to be forwarded still parse, and a token among them is
-/// never repeated back.
+/// Everything after the name belongs to the old command, so a token there
+/// is never repeated back, wherever it sits.
 #[test]
-fn a_forwarded_flag_still_parses_and_a_token_is_not_echoed() {
-    let output = run(&["tilesets-cli", "--token", TOKEN, "list", "someone"]);
+fn a_token_after_the_name_is_not_echoed() {
+    let flagged = run(&[
+        "-o",
+        "text",
+        "tilesets-cli",
+        "list",
+        "someone",
+        "--token",
+        TOKEN,
+    ]);
+    let err = stderr(&flagged);
+    assert_eq!(flagged.status.code(), Some(2), "{err}");
+    assert!(err.contains("Use `mapbox tilesets list` instead."), "{err}");
+    assert!(!err.contains(TOKEN), "{err}");
 
-    assert_eq!(output.status.code(), Some(2));
-    let err = stderr(&output);
+    // The first word names the command, and a token there names none.
+    let first = run(&["-o", "text", "tilesets-cli", TOKEN, "list"]);
+    let err = stderr(&first);
+    assert_eq!(first.status.code(), Some(2), "{err}");
     assert!(
-        err.contains("`mapbox tilesets-cli` has been removed."),
+        err.contains("Use `mapbox tilesets` and `mapbox datasources`."),
         "{err}"
     );
     assert!(!err.contains(TOKEN), "{err}");
 }
 
-/// There is nothing to describe, so `--schema` gets the same answer rather
-/// than an empty description that exits 0.
+/// Every way of asking about it gets the same answer, rather than help or a
+/// description that exits 0.
 #[test]
-fn the_schema_of_the_removed_command_is_the_removal_error() {
+fn asking_about_the_removed_command_is_the_removal_error() {
     for args in [
         &["--schema", "tilesets-cli"][..],
         &["tilesets-cli", "--schema"][..],
+        &["tilesets-cli", "--help"][..],
+        &["help", "tilesets-cli"][..],
     ] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -118,6 +134,26 @@ fn the_schema_of_the_removed_command_is_the_removal_error() {
             "{args:?}: {}",
             stderr(&output)
         );
+    }
+}
+
+/// It is gone from the tree, so clap never suggests it for a typo.
+#[test]
+fn a_typo_is_not_pointed_at_the_removed_command() {
+    let output = run(&["tileset", "list"]);
+    assert_eq!(output.status.code(), Some(2));
+    let err = stderr(&output);
+    assert!(err.contains("tilesets"), "{err}");
+    assert!(!err.contains("tilesets-cli"), "{err}");
+}
+
+#[test]
+fn completion_does_not_offer_it() {
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let output = run(&["completion", shell]);
+        assert!(output.status.success(), "{shell}: {}", stderr(&output));
+        let script = String::from_utf8_lossy(&output.stdout);
+        assert!(!script.contains("tilesets-cli"), "{shell} offers it");
     }
 }
 

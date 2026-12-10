@@ -80,9 +80,9 @@ if ! PATH="$SAFE_PATH" command -v sha256sum >/dev/null 2>&1 &&
     exit 1
 fi
 # Resolved once, by absolute path, and out of SAFE_PATH rather than the
-# caller's: cases put a fake python3 on PATH, and a pyenv shim would prepend
-# its own version directory to PATH for everything it starts — which is how a
-# real tool gets into a child that is supposed to have none.
+# caller's: a pyenv shim would prepend its own version directory to PATH for
+# everything it starts — which is how a real tool gets into a child that is
+# supposed to have none.
 PYTHON3="$(PATH="$SAFE_PATH" command -v python3 2>/dev/null || command -v python3 2>/dev/null || true)"
 [ -n "$PYTHON3" ] || {
     echo 'these tests need python3 (install.sh does not)' >&2

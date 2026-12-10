@@ -1,37 +1,18 @@
 //! What is left of `mapbox tilesets-cli`, which forwarded to the Python
 //! Tilesets CLI and was replaced by `mapbox tilesets` and `mapbox datasources`.
 //!
-//! The command stays, hidden, so an old command line fails by naming the
-//! command that replaces it rather than as an unknown command. It runs
-//! nothing.
+//! It is not a command any more, so help, completion and clap's "similar
+//! subcommands" never offer it. A command line that names it fails to parse
+//! like any unknown command, and [`removed`] turns that failure into one that
+//! names the command replacing it.
 
 use crate::output::CliError;
 use crate::remedy::Remedy;
-use clap::{Arg, ArgMatches, Command};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use std::ffi::OsString;
 
-/// Subcommand users typed: `mapbox tilesets-cli ...`.
+/// What users typed: `mapbox tilesets-cli ...`.
 pub const COMMAND: &str = "tilesets-cli";
-
-const ARGS: &str = "args";
-
-pub fn command() -> Command {
-    Command::new(COMMAND)
-        .hide(true)
-        .about("Removed: use `mapbox tilesets` and `mapbox datasources`")
-        // Whatever followed the name is only read for the command it named,
-        // so clap must not refuse any of it, `--help` included.
-        .disable_help_flag(true)
-        .disable_help_subcommand(true)
-        .allow_hyphen_values(true)
-        .arg(
-            Arg::new(ARGS)
-                .num_args(0..)
-                .trailing_var_arg(true)
-                .allow_hyphen_values(true)
-                .value_parser(clap::value_parser!(OsString)),
-        )
-}
 
 /// Each Python `tilesets` command and the native command that replaces it.
 /// `None` is a command no public endpoint covers yet.
@@ -67,18 +48,27 @@ pub(crate) const REPLACEMENTS: &[(&str, Option<&str>)] = &[
     ("view-source", Some("datasources get")),
 ];
 
-/// Always fails, saying what to run instead.
-pub fn run(matches: &ArgMatches) -> anyhow::Result<()> {
-    let args: Vec<OsString> = matches
-        .get_many::<OsString>(ARGS)
-        .map(|vals| vals.cloned().collect())
-        .unwrap_or_default();
-    Err(removed(&args).into())
+/// The error to report in place of `err`, when `err` is clap refusing
+/// `tilesets-cli` as a subcommand. Asking clap rather than scanning `argv`
+/// keeps a value that happens to be `tilesets-cli` from counting.
+pub fn removed(err: &clap::Error, argv: &[OsString]) -> Option<CliError> {
+    if err.kind() != ErrorKind::InvalidSubcommand {
+        return None;
+    }
+    match err.get(ContextKind::InvalidSubcommand) {
+        Some(ContextValue::String(name)) if name == COMMAND => {}
+        _ => return None,
+    }
+    let after = argv
+        .iter()
+        .position(|arg| arg == COMMAND)
+        .map_or(&[][..], |at| &argv[at + 1..]);
+    Some(replacement(after))
 }
 
 /// Only a known command name is echoed: the first word can be anything, a
 /// token included.
-fn removed(args: &[OsString]) -> CliError {
+fn replacement(args: &[OsString]) -> CliError {
     let word = args
         .iter()
         .map(|arg| arg.to_string_lossy())
@@ -89,9 +79,8 @@ fn removed(args: &[OsString]) -> CliError {
             .with_fix(&format!("Use `mapbox {replacement}` instead."))
             .with_action(Some(format!("mapbox {replacement} --help"))),
         Some((name, None)) => Remedy::default().with_fix(&format!(
-            "`{name}` has no `mapbox` command yet. Run it with the Python `tilesets` CLI \
-             directly. Other `tilesets` commands moved to `mapbox tilesets` and \
-             `mapbox datasources`."
+            "`{name}` has no `mapbox` command yet. Other `tilesets` commands moved to \
+             `mapbox tilesets` and `mapbox datasources`."
         )),
         None => Remedy::default().with_fix("Use `mapbox tilesets` and `mapbox datasources`."),
     };
@@ -105,7 +94,39 @@ mod tests {
     const FAKE_TOKEN: &str = "sk.eyJ1IjoiZmFrZSIsImEiOiJmYWtlIn0.AAAAAAAAAAAAAAAAAAAAAA";
 
     fn removed_for(args: &[&str]) -> CliError {
-        removed(&args.iter().map(OsString::from).collect::<Vec<_>>())
+        replacement(&args.iter().map(OsString::from).collect::<Vec<_>>())
+    }
+
+    fn argv(args: &[&str]) -> Vec<OsString> {
+        std::iter::once("mapbox")
+            .chain(args.iter().copied())
+            .map(OsString::from)
+            .collect()
+    }
+
+    /// What clap says about this command line, handed to [`removed`].
+    fn parsed(args: &[&str]) -> Option<CliError> {
+        let argv = argv(args);
+        let err = crate::build_app(&[])
+            .try_get_matches_from(&argv)
+            .expect_err("the line is refused");
+        removed(&err, &argv)
+    }
+
+    #[test]
+    fn only_clap_refusing_the_removed_name_is_answered() {
+        let err = parsed(&["--debug", "tilesets-cli", "view-source", "user", "src"])
+            .expect("the removed command is recognized");
+        assert_eq!(
+            err.fix.as_deref(),
+            Some("Use `mapbox datasources get` instead.")
+        );
+
+        // Anything after the name is the old command's, `--help` included.
+        assert!(parsed(&["tilesets-cli", "--help"]).is_some());
+        assert!(parsed(&["help", "tilesets-cli"]).is_some());
+
+        assert!(parsed(&["tileset", "list"]).is_none());
     }
 
     #[test]

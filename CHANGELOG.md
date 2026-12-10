@@ -22,19 +22,18 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
-- **Breaking**: `mapbox tilesets-cli` removed. It no longer runs the Python
-  Tilesets CLI: it fails with the `usage` error code and exit code 2, and
-  names the `mapbox tilesets` or `mapbox datasources` command that replaces
-  the one typed, such as `mapbox datasources upload` for `upload-source`.
-  `delete-source`, `upload-raster-source`, `list-activity` and
-  `estimate-area` have no replacement yet; run them with the Python
-  `tilesets` directly. It is no longer in `--help`, `--schema`,
-  `commands search` or generated skills, and `MapboxAccessToken` no longer
-  gets a note from `auth whoami`, since nothing reads it.
+- **Breaking**: `mapbox tilesets-cli` removed, replaced by the native
+  `mapbox tilesets` and `mapbox datasources` commands. Running it fails with
+  the `usage` error code and exit code 2, and names the command that
+  replaces the one typed, such as `mapbox datasources upload` for
+  `upload-source`. `delete-source`, `upload-raster-source`, `list-activity`
+  and `estimate-area` have no `mapbox` command yet. `--schema` no longer has
+  the `passthrough` kind or the `forwards_to` and `note` fields, which only
+  this command used, and `auth whoami` no longer notes `MapboxAccessToken`,
+  since nothing reads it.
 - **Breaking**: `install.sh` no longer offers to install the Python Tilesets
-  CLI, and `install.ps1` no longer explains it. `MAPBOX_INSTALL_TILESETS` is
-  ignored; a provisioning script that relied on it has to install
-  `mapbox-tilesets` itself.
+  CLI, and `install.ps1` no longer mentions it. `MAPBOX_INSTALL_TILESETS` is
+  ignored.
 - New `mapbox datasources upload <id> <file>` uploads a file to a
   datasource, creating the datasource first if it doesn't exist. The file
   goes up in one request, which commits it, and the upload's state is

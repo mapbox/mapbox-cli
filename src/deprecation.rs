@@ -13,8 +13,12 @@
 //! caller collecting stdout must still get a clean document. `--schema` does
 //! not come through here at all — it describes rather than runs, and carries
 //! `deprecated` as a field instead.
+//!
+//! A command already removed is answered here too, by [`removed`].
 
-use crate::output;
+use crate::output::{self, CliError};
+use crate::remedy::Remedy;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 
 /// A command name this CLI is retiring on its own account.
 ///
@@ -92,6 +96,40 @@ pub fn warn_endpoint(op: &crate::spec::Operation, command: &str) {
     output::progress(&endpoint_notice(command));
 }
 
+/// A removed command. It is not in the command tree, so help, completion and
+/// clap's suggestions never offer it, and a command line naming it fails to
+/// parse.
+pub const REMOVED_COMMAND: &str = "tilesets-cli";
+
+/// Where [`REMOVED_COMMAND`]'s users should go instead.
+pub const REMOVED_COMMAND_REPLACEMENTS: [&str; 2] = ["tilesets", "datasources"];
+
+/// The error to report in place of `err`, when `err` is clap refusing
+/// [`REMOVED_COMMAND`]. Asking clap rather than scanning argv keeps a value
+/// that happens to be `tilesets-cli` from counting. Nothing typed is echoed,
+/// since a word after the name can be a token.
+pub fn removed(err: &clap::Error) -> Option<CliError> {
+    if err.kind() != ErrorKind::InvalidSubcommand {
+        return None;
+    }
+    match err.get(ContextKind::InvalidSubcommand) {
+        Some(ContextValue::String(name)) if name == REMOVED_COMMAND => {}
+        _ => return None,
+    }
+    let [first, second] = REMOVED_COMMAND_REPLACEMENTS;
+    let remedy = Remedy::default()
+        .with_fix(&format!("Use `mapbox {first}` or `mapbox {second}`."))
+        .with_action(Some(format!("mapbox {first} --help")))
+        .with_action(Some(format!("mapbox {second} --help")));
+    Some(
+        CliError::new(
+            "usage",
+            format!("`mapbox {REMOVED_COMMAND}` has been removed."),
+        )
+        .with_remedy(remedy),
+    )
+}
+
 /// Kept apart from the printing so the wording is testable without a
 /// process, which is the only way the empty table above can be covered at
 /// all: a test builds its own entry rather than the repo shipping a
@@ -161,6 +199,35 @@ mod tests {
             "{notice}"
         );
         assert!(!notice.contains("will be removed"), "{notice}");
+    }
+
+    /// What clap says about this command line, handed to [`removed`].
+    fn parsed(args: &[&str]) -> Option<CliError> {
+        let err = crate::build_app(&[])
+            .try_get_matches_from(std::iter::once("mapbox").chain(args.iter().copied()))
+            .expect_err("the line is refused");
+        removed(&err)
+    }
+
+    #[test]
+    fn only_clap_refusing_the_removed_name_is_answered() {
+        let err = parsed(&["--debug", "tilesets-cli", "upload-source", "user", "src"])
+            .expect("the removed command is recognized");
+        assert_eq!(err.code, "usage");
+        assert_eq!(
+            err.fix.as_deref(),
+            Some("Use `mapbox tilesets` or `mapbox datasources`.")
+        );
+        assert_eq!(
+            err.next_actions,
+            ["mapbox tilesets --help", "mapbox datasources --help"]
+        );
+
+        // Anything after the name is the old command's, `--help` included.
+        assert!(parsed(&["tilesets-cli", "--help"]).is_some());
+        assert!(parsed(&["help", "tilesets-cli"]).is_some());
+
+        assert!(parsed(&["tileset", "list"]).is_none());
     }
 
     #[test]

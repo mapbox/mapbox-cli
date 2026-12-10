@@ -1,8 +1,9 @@
 //! End-to-end tests for what is left of `mapbox tilesets-cli`: an old
-//! command line fails with the command that replaces it, and runs nothing.
+//! command line fails, points to `mapbox tilesets` and `mapbox datasources`,
+//! and runs nothing.
 //!
-//! The unit tests in `src/tilesets_cli.rs` cover the advice for each Python
-//! command. These cover the parts only a real process shows: which stream
+//! The unit tests in `src/deprecation.rs` cover which clap errors get this
+//! answer. These cover the parts only a real process shows: which stream
 //! the error lands on, the exit code, and that a `tilesets` on `PATH` is
 //! never started.
 
@@ -41,8 +42,10 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+const FIX: &str = "Use `mapbox tilesets` or `mapbox datasources`.";
+
 #[test]
-fn an_old_command_line_names_its_replacement_and_fails() {
+fn an_old_command_line_points_to_the_native_commands_and_fails() {
     let output = run(&[
         "-o",
         "text",
@@ -60,14 +63,11 @@ fn an_old_command_line_names_its_replacement_and_fails() {
         err.contains("`mapbox tilesets-cli` has been removed."),
         "{err}"
     );
-    assert!(
-        err.contains("Use `mapbox datasources upload` instead."),
-        "{err}"
-    );
+    assert!(err.contains(FIX), "{err}");
 }
 
 #[test]
-fn the_json_error_carries_the_replacement_as_a_next_action() {
+fn the_json_error_carries_both_help_commands_as_next_actions() {
     let output = run(&[
         "-o",
         "json",
@@ -83,7 +83,7 @@ fn the_json_error_carries_the_replacement_as_a_next_action() {
     assert_eq!(error["code"], "usage");
     assert_eq!(
         error["next_actions"],
-        serde_json::json!(["mapbox tilesets get-recipe --help"])
+        serde_json::json!(["mapbox tilesets --help", "mapbox datasources --help"])
     );
 }
 
@@ -102,17 +102,13 @@ fn a_token_after_the_name_is_not_echoed() {
     ]);
     let err = stderr(&flagged);
     assert_eq!(flagged.status.code(), Some(2), "{err}");
-    assert!(err.contains("Use `mapbox tilesets list` instead."), "{err}");
+    assert!(err.contains(FIX), "{err}");
     assert!(!err.contains(TOKEN), "{err}");
 
-    // The first word names the command, and a token there names none.
     let first = run(&["-o", "text", "tilesets-cli", TOKEN, "list"]);
     let err = stderr(&first);
     assert_eq!(first.status.code(), Some(2), "{err}");
-    assert!(
-        err.contains("Use `mapbox tilesets` and `mapbox datasources`."),
-        "{err}"
-    );
+    assert!(err.contains(FIX), "{err}");
     assert!(!err.contains(TOKEN), "{err}");
 }
 

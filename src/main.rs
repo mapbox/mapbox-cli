@@ -65,7 +65,6 @@ mod spec;
 mod telemetry;
 mod telemetry_event;
 mod telemetry_sink;
-mod tilesets_cli;
 mod uninstall;
 mod update_check;
 mod validate_geojson;
@@ -1065,7 +1064,7 @@ fn cli() -> u8 {
         // a copy of the tree that requires nothing, and lets clap — not a
         // scan of argv — say whether `--schema` was really what was written.
         Err(e) => {
-            if let Some(removed) = tilesets_cli::removed(&e, &raw_argv) {
+            if let Some(removed) = deprecation::removed(&e) {
                 run_record::set_unparsed(&app, &raw_argv, e.kind());
                 output::emit_error(Mode::early(&raw_argv), &removed.into());
                 return 2;
@@ -3254,23 +3253,14 @@ mod tests {
         }
     }
 
-    /// The `tilesets-cli` error sends people to these, so each must be a
-    /// command they can type. Flags after it, as in `list-jobs --limit 1`,
-    /// are not part of the path.
+    /// The removed command's error sends people to these.
     #[test]
-    fn every_tilesets_cli_replacement_is_a_typeable_path() {
-        let specs = bundled_specs();
-        let paths = typeable_paths(&build_app(&specs));
-
-        for (name, replacement) in tilesets_cli::REPLACEMENTS {
-            let path = replacement
-                .split(' ')
-                .take_while(|word| !word.starts_with('-'))
-                .collect::<Vec<_>>()
-                .join(" ");
+    fn the_removed_commands_replacements_are_commands() {
+        let app = build_app(&bundled_specs());
+        for name in deprecation::REMOVED_COMMAND_REPLACEMENTS {
             assert!(
-                paths.contains(&path),
-                "`tilesets {name}` points to `mapbox {path}`, which is not a command"
+                app.find_subcommand(name).is_some(),
+                "`mapbox {name}` is not a command"
             );
         }
     }

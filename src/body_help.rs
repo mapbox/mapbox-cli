@@ -189,10 +189,10 @@ fn details(schema: &Value, required: bool) -> String {
         out.push("required".to_string());
     }
     if let Some(value) = schema.get("const") {
-        out.push(format!("must be {}", scalar(value)));
+        out.push(format!("must be {}", literal(value)));
     }
     if let Some(value) = schema.get("default") {
-        out.push(format!("default {}", scalar(value)));
+        out.push(format!("default {}", literal(value)));
     }
     out.extend(range(schema, "minimum", "maximum", ""));
     out.extend(range(schema, "minLength", "maxLength", " characters"));
@@ -207,7 +207,7 @@ fn details(schema: &Value, required: bool) -> String {
 }
 
 /// `string`, `string or null`, `array of object`, `public | private`,
-/// `(integer, 0 to 30) or object`.
+/// `(integer, 0 to 30) or {field}`.
 fn kind(schema: &Value) -> String {
     if let Some(values) = schema.get("enum").and_then(Value::as_sequence) {
         return values.iter().map(scalar).collect::<Vec<_>>().join(" | ");
@@ -220,7 +220,14 @@ fn kind(schema: &Value) -> String {
         return alternatives
             .iter()
             .map(|alternative| {
-                let detail = details(&flatten(alternative), false);
+                let alternative = flatten(alternative);
+                // An alternative has no row of its own to list fields under,
+                // so an object names them inline.
+                if let Some(fields) = alternative.get("properties").and_then(Value::as_mapping) {
+                    let names: Vec<&str> = fields.keys().filter_map(Value::as_str).collect();
+                    return format!("{{{}}}", names.join(", "));
+                }
+                let detail = details(&alternative, false);
                 if detail.contains(", ") {
                     format!("({detail})")
                 } else {
@@ -245,7 +252,15 @@ fn kind(schema: &Value) -> String {
     types
         .iter()
         .map(|name| match (*name, schema.get("items")) {
-            ("array", Some(items)) => format!("array of {}", kind(&flatten(items))),
+            ("array", Some(items)) => {
+                let item = kind(&flatten(items));
+                // `array of p | q` reads as `(array of p) or q`.
+                if item.contains(" | ") || item.contains(" or ") {
+                    format!("array of ({item})")
+                } else {
+                    format!("array of {item}")
+                }
+            }
             _ => name.to_string(),
         })
         .collect::<Vec<_>>()
@@ -262,6 +277,15 @@ fn range(schema: &Value, min: &str, max: &str, unit: &str) -> Option<String> {
         (None, Some(high)) => format!("at most {high}{unit}"),
         (None, None) => return None,
     })
+}
+
+/// A value as it would be written in `--data`: a string quoted, so an empty
+/// one still shows.
+fn literal(value: &Value) -> String {
+    match value {
+        Value::String(text) => serde_json::to_string(text).unwrap_or_default(),
+        other => scalar(other),
+    }
 }
 
 fn scalar(value: &Value) -> String {
@@ -368,7 +392,7 @@ properties:
         let expected = "\
 Request body (--data):
   name           string, at most 64 characters
-  visibility     public | private, default private
+  visibility     public | private, default \"private\"
   attribution    array of object, at most 3 items
     text         string, required, not empty
     link         string or null
@@ -454,16 +478,35 @@ Request body (--data):
     }
 
     #[test]
-    fn each_alternative_keeps_its_limits() {
+    fn each_alternative_keeps_its_limits_and_fields() {
         let text = plain(
             "{properties: {zoom: {anyOf: [{type: integer, minimum: 0, maximum: 30}, \
-             {type: object}]}}}",
+             {type: object, properties: {field: {type: string}}}, {type: 'null'}]}}}",
             None,
         );
         assert!(
-            text.contains("  zoom  (integer, 0 to 30) or object\n"),
+            text.contains("  zoom  (integer, 0 to 30) or {field} or null\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_string_default_is_quoted_so_an_empty_one_shows() {
+        let text = plain(
+            "{properties: {a: {type: string, default: ''}, b: {type: string, const: x}}}",
+            None,
+        );
+        assert!(text.contains("  a  string, default \"\"\n"), "{text}");
+        assert!(text.contains("  b  string, must be \"x\"\n"), "{text}");
+    }
+
+    #[test]
+    fn an_array_of_alternatives_is_bracketed() {
+        let text = plain(
+            "{properties: {tags: {type: array, items: {enum: [p, q]}}}}",
+            None,
+        );
+        assert!(text.contains("  tags  array of (p | q)\n"), "{text}");
     }
 
     #[test]

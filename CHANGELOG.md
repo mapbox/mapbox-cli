@@ -22,6 +22,21 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- The `mapbox · v<version>` banner is no longer printed when stdout is
+  captured or redirected, as in `id=$(mapbox …)` or `mapbox … > file`,
+  only when both stdout and stderr are a terminal. It is on stderr, so
+  scripts are unaffected; a sequence of captured runs no longer leaves a
+  row of empty banners on the screen.
+- `tilesets quote-publish`, `tilesets publish`, `tilesets get-job`,
+  `datasources upload` and `datasources upload-status` take `--wait`,
+  `--no-wait` and `--wait-timeout` to wait for the server to finish.
+  `quote-publish` and `upload` wait by default; the other three don't.
+  Only the final state goes to stdout, so `-o json` is still one
+  document. stderr gets a timeline of states, and under `-o text` at a
+  terminal a line redrawn below it showing how long the current one has
+  lasted and when the next check goes out. A wait that runs out exits 1 with the new error code `wait_timeout`, and a waited-on
+  job that fails with the new `job_failed`. All five commands are new in
+  this release, so no shipped behavior changes.
 - `--help` for a command that takes a JSON `--data` body, such as
   `tilesets create`, `tilesets update-recipe` or `datasources create`, now
   lists the body's fields with their types, whether each is required and

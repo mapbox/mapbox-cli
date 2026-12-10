@@ -657,6 +657,22 @@ fn api_command(app: &Command, svc: &ServiceSpec, op: &Operation) -> CommandEntry
         });
     }
 
+    // Also not part of the request: whether to wait on the work it starts.
+    if crate::executor::Waitable::of(op).is_some() {
+        let wait_args = [
+            crate::wait::WAIT_ARG,
+            crate::wait::NO_WAIT_ARG,
+            crate::wait::WAIT_TIMEOUT_ARG,
+        ];
+        arguments.extend(
+            declared
+                .into_iter()
+                .flat_map(Command::get_arguments)
+                .filter(|arg| wait_args.contains(&arg.get_id().as_str()))
+                .map(clap_argument),
+        );
+    }
+
     CommandEntry {
         command: format!("mapbox {}", op.command()),
         service: svc.name.clone(),

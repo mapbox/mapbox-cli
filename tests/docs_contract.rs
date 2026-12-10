@@ -156,14 +156,8 @@ fn heading_depth(line: &str) -> Option<usize> {
 }
 
 /// The command a `### ` heading is about, if it's about one.
-///
-/// The page writes the tileset proxy's forwarded argv into its heading —
-/// ``### `mapbox tilesets-cli <args…>` `` — so a trailing placeholder gets
-/// dropped before matching. Cutting at `<` is enough, since no command
-/// name contains one.
 fn command_in_heading(line: &str) -> Option<String> {
-    let quoted = line.strip_prefix("### `")?.split('`').next()?;
-    let named = quoted.split('<').next().unwrap_or(quoted).trim();
+    let named = line.strip_prefix("### `")?.split('`').next()?.trim();
     named.starts_with("mapbox").then(|| named.to_string())
 }
 

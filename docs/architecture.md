@@ -10,9 +10,9 @@ directly to public Mapbox API endpoints.
 
 ## Diagrams
 
-There are four request-response cases that happen at runtime. Each one
+There are three request-response cases that happen at runtime. Each one
 crosses trust boundaries differently, so each gets its own diagram.
-**Legend** (shared by all four): 🔒 means the arrow crosses the network
+**Legend** (shared by all three): 🔒 means the arrow crosses the network
 (HTTPS/TLS). Arrows without 🔒 stay on the local machine (same process or
 same disk, no network). Dashed arrows happen once or in one direction only
 (a compile-time embed, or a check done only at startup).
@@ -111,78 +111,7 @@ client is built, so every request goes through it. Everything past the
 version is gated on `MAPBOX_CLI_NO_TELEMETRY`: set it and only the product
 token ships.
 
-### 3. The Tilesets CLI proxy (`mapbox tilesets-cli`)
-
-```mermaid
-flowchart LR
-    user(["User"])
-
-    subgraph local["User's local machine"]
-        bin["mapbox binary"]
-        store["Stored credentials<br/>(see Diagram 1)"]
-        tcli["tilesets<br/>(PyPI mapbox-tilesets — installed<br/>separately by the user, not by us)"]
-        out["Terminal stdout/stderr"]
-    end
-
-    subgraph cloud["Mapbox Cloud · api.mapbox.com"]
-        tapi["Tilesets API"]
-    end
-
-    user -- "mapbox tilesets-cli ..." --> bin
-    store -. "① read, refreshed if stale" .-> bin
-    bin -- "② exec(2): argv forwarded verbatim,<br/>token injected as an environment variable" --> tcli
-    tcli -- "③ 🔒 HTTPS + token" --> tapi
-    tapi -- "④ 🔒 response" --> tcli
-    tcli -- "⑤ writes to the terminal directly" --> out
-```
-
-Deprecated since 1.2.0 in favor of the native `mapbox tilesets` and
-`mapbox datasources` commands, and removed in the next major version. Until
-then, each run prints a notice to stderr naming the replacement before it
-forwards.
-
-Implemented in `src/tilesets_cli.rs`. Everything after `mapbox tilesets-cli`
-is passed to the `tilesets` binary unchanged, including flags. So
-`mapbox tilesets-cli --help` prints the Tilesets CLI's own help. If
-`tilesets` isn't installed, the CLI prints install instructions instead of
-running it.
-
-Three points matter here:
-
-- **The token is passed by environment variable, never by argv.** `tilesets`
-  looks for its token in this order: the `--token` flag, then
-  `MAPBOX_ACCESS_TOKEN`, then `MapboxAccessToken`. We set the
-  `MAPBOX_ACCESS_TOKEN` environment variable on the child process. Putting
-  the token in argv instead would expose it to every other local user
-  through `ps`, so we rejected that option. Nothing is injected at all if
-  the environment already has a token under either name `tilesets` reads.
-- **Token precedence follows the same order as the rest of the CLI: flag,
-  then environment, then stored credentials.** The environment variable
-  stays an override, because it's the only option available to a script,
-  container, or CI job, and because comparable tools use the same order.
-  This has a cost: a token left in a shell profile can shadow a later
-  `mapbox auth login` indefinitely, showing up as a plain `Not found` from
-  the API instead of a clear auth error. We reduce that risk with a warning
-  when the environment token and the stored login belong to different
-  accounts, rather than by changing the order. An explicit `--token` given
-  after the subcommand name is still forwarded and still wins, since
-  `tilesets` prefers its own flag.
-- **No new network boundary.** On this path, `mapbox` makes no requests of
-  its own except a token refresh, which is the same OAuth exchange already
-  covered by Diagram 1. Every other network crossing shown is one
-  `tilesets` would make anyway. On Unix, the proxy uses `exec` instead of
-  spawning a subprocess, so this process is *replaced* by the child. No
-  wrapper process is left holding a token in memory.
-
-A stored token now drives the Tilesets API here, so its scope matters. A
-`mapbox auth login` token carries `tilesets:list` and `tilesets:write`,
-which cover this in practice.
-
-One thing is not done, and won't be: `mapbox` does **not** install
-`tilesets`. It only checks whether the binary is reachable, and prints
-install instructions if it isn't.
-
-### 4. The `cli.command` telemetry event
+### 3. The `cli.command` telemetry event
 
 ```mermaid
 flowchart LR
@@ -209,8 +138,8 @@ entirely, same as Diagram 2.
 Step ① is detached and non-blocking: the parent spawns a copy of itself in
 this special mode and exits without waiting on it, so a dead network or a
 slow endpoint never adds to a command's run time. The event goes over the
-child's stdin rather than its argv or environment, for the same
-`ps`-visibility reason Diagram 3 gives. The child is not handed the user's
+child's stdin rather than its argv or environment, because any other local
+user can read a process's argv through `ps`. The child is not handed the user's
 token at all.
 
 Step ② is sent with the CLI's own `pk.` token only, never the user's

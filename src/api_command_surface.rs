@@ -55,7 +55,7 @@ fn bundled_specs() -> Vec<ServiceSpec> {
 ///
 /// Driven off the specs rather than off the tree's subcommands, so "API
 /// command" means the same thing it means in [`crate::schema`]: generated
-/// from an exposed operation, not hand-written and not the passthrough. The
+/// from an exposed operation, not hand-written. The
 /// aliases then come off the tree, which is the only place a hidden one
 /// exists.
 fn surface_lines(app: &Command, specs: &[ServiceSpec]) -> Vec<String> {

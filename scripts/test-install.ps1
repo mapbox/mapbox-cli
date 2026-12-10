@@ -1004,14 +1004,6 @@ try {
         }
     }
 
-    # --- the Tilesets CLI --------------------------------------------------
-
-    Start-Case 'the Tilesets CLI is not mentioned'
-    New-CaseEnv 'tilesets'
-    Invoke-Installer
-    Expect-Status 0 'exits 0'
-    Expect-NoOut 'Tilesets CLI' 'says nothing about it'
-
     # --- the coding agent skill ---------------------------------------------
     #
     # Invoke-Installer runs with -NonInteractive, which is what lets it merge

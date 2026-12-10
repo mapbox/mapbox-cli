@@ -16,12 +16,13 @@
 //! captured" from "no longer available". A day of detail goes when that
 //! day of history does.
 //!
-//! It still never records a token. The command line goes through the
-//! redaction `--debug` applies to `tilesets-cli`'s arguments, URLs arrive
-//! with the access token already redacted by [`crate::http::send`], and
-//! every string is then scrubbed of token-shaped words, because an error
-//! message can quote a URL that a module other than `executor` built.
+//! It still never records a token. The command line goes through
+//! [`redacted_argv`], URLs arrive with the access token already redacted by
+//! [`crate::http::send`], and every string is then scrubbed of token-shaped
+//! words, because an error message can quote a URL that a module other than
+//! `executor` built.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -29,7 +30,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::run_record::{self, Record};
-use crate::{auth, config, dated_jsonl, run_history, telemetry, tilesets_cli};
+use crate::{auth, config, dated_jsonl, run_history, telemetry};
 
 const DIR: &str = "logs";
 const LOG_ENV: &str = "MAPBOX_LOG";
@@ -152,7 +153,7 @@ fn line(record: &Record, at: SystemTime) -> Line {
     Line {
         id: record.id.clone(),
         time: dated_jsonl::timestamp(at),
-        argv: tilesets_cli::redacted_argv(&record.argv)
+        argv: redacted_argv(&record.argv)
             .iter()
             .map(|arg| clean(arg))
             .collect(),
@@ -190,6 +191,65 @@ fn request(request: &run_record::Request) -> Request {
     }
 }
 
+/// Whether the argument is a Mapbox token rather than something a reader wants
+/// to see.
+///
+/// The prefix is the discriminator — no username, tileset id or file path
+/// starts with one — and the length keeps a user literally named `pk` from
+/// having their account redacted out of a log line. Real tokens run to
+/// eighty characters and more.
+fn looks_like_a_token(text: &str) -> bool {
+    const PREFIXES: [&str; 3] = ["pk.", "sk.", "tk."];
+    text.len() >= 40 && PREFIXES.iter().any(|prefix| text.starts_with(prefix))
+}
+
+/// The command line with any token value replaced.
+///
+/// Both halves are needed. The flag forms catch a value given to `--token`;
+/// the shape catches one written anywhere else, including after a `--`
+/// where nothing is a flag any more.
+fn redacted_argv(args: &[OsString]) -> Vec<String> {
+    let mut rendered: Vec<String> = Vec::with_capacity(args.len());
+    let mut value_is_a_token = false;
+
+    for arg in args {
+        let text = arg.to_string_lossy().into_owned();
+
+        if value_is_a_token {
+            value_is_a_token = false;
+            // A value never starts with `-`, so a flag here means the token
+            // flag was written with nothing after it. Redacting the next flag
+            // would hide the shape of the line and protect nothing.
+            if !text.starts_with('-') {
+                rendered.push(REDACTED.to_string());
+                continue;
+            }
+        }
+
+        let redacted = match text.split_once('=') {
+            // `--token=sk...`, keeping the flag readable.
+            Some(("--token" | "-t", _)) => Some(format!(
+                "{}={REDACTED}",
+                text.split('=').next().unwrap_or("--token")
+            )),
+            _ if text == "--token" || text == "-t" => {
+                value_is_a_token = true;
+                None
+            }
+            // `-tsk...`, a short flag joined to its value.
+            _ if text.starts_with("-t") && looks_like_a_token(&text[2..]) => {
+                Some(format!("-t{REDACTED}"))
+            }
+            _ if looks_like_a_token(&text) => Some(REDACTED.to_string()),
+            _ => None,
+        };
+
+        rendered.push(redacted.unwrap_or(text));
+    }
+
+    rendered
+}
+
 /// Scrubbed of token-shaped words, then clipped to [`MAX_TEXT`].
 fn clean(text: &str) -> String {
     let scrubbed = scrub_tokens(text);
@@ -215,7 +275,7 @@ fn scrub_tokens(text: &str) -> String {
             .unwrap_or(rest.len() - start);
         let word = &rest[start..start + word_len];
         // Every token character is ASCII, so every index is a boundary.
-        match (0..word.len()).find(|&i| tilesets_cli::looks_like_a_token(&word[i..])) {
+        match (0..word.len()).find(|&i| looks_like_a_token(&word[i..])) {
             Some(at) => {
                 out.push_str(&word[..at]);
                 out.push_str(REDACTED);
@@ -233,6 +293,62 @@ mod tests {
     use super::*;
 
     const TOKEN: &str = "pk.eyJ1IjoiZXhhbXBsZS11c2VyIiwiYSI6IngifQ.SIGNATURE-NOT-FOR-LOGS";
+
+    fn argv(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn every_spelling_of_a_token_in_argv_is_redacted() {
+        let cases: [&[&str]; 6] = [
+            &["mapbox", "--token", TOKEN, "styles", "list"],
+            &["mapbox", "-t", TOKEN, "styles", "list"],
+            &["mapbox", "styles", "get", TOKEN],
+            // Past a `--` nothing is a flag any more, which is why the shape
+            // check exists alongside the flag forms.
+            &["mapbox", "styles", "get", "--", TOKEN],
+            &["mapbox", "--token=X", "styles", "list"],
+            &["mapbox", "-tX", "styles", "list"],
+        ];
+
+        for case in cases {
+            let case: Vec<OsString> = case
+                .iter()
+                // The joined forms carry the token inside one argument.
+                .map(|arg| match *arg {
+                    "--token=X" | "-tX" => OsString::from(arg.replace('X', TOKEN)),
+                    _ => OsString::from(arg),
+                })
+                .collect();
+            let rendered = redacted_argv(&case).join(" ");
+            assert!(!rendered.contains(TOKEN), "token survived in {rendered:?}");
+            assert!(
+                rendered.contains(REDACTED),
+                "nothing was redacted in {rendered:?}"
+            );
+        }
+    }
+
+    /// A tileset id is `owner.name`, the shape the token check looks at, so
+    /// the length floor is what keeps it readable. A short `pk.`-prefixed
+    /// word is far more likely an account called `pk` than a token.
+    #[test]
+    fn ordinary_arguments_survive_redaction() {
+        let rendered = redacted_argv(&argv(&[
+            "mapbox",
+            "tilesets",
+            "get",
+            "mapbox.mapbox-streets-v8",
+            "pk.short",
+            "--token",
+        ]))
+        .join(" ");
+
+        assert_eq!(
+            rendered,
+            "mapbox tilesets get mapbox.mapbox-streets-v8 pk.short --token"
+        );
+    }
 
     #[test]
     fn tokens_are_scrubbed_wherever_they_sit() {

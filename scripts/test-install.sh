@@ -397,13 +397,6 @@ EOF
 
 mkdir -p "$SHIMS"
 
-# Never run: the installer no longer installs the Tilesets CLI. Here so a
-# case can show that.
-cat >"${SHIMS}/pipx" <<'EOF'
-#!/bin/sh
-echo "fake pipx: $*"
-EOF
-
 cat >"${SHIMS}/uname-unsupported" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
@@ -579,7 +572,7 @@ new_case_env() { # case-name
     MAPBOX_CLI_BASE_URL="file://${CHANNEL}"
     MAPBOX_INSTALL_DIR="$BIN_DIR"
     PATH="${CASE_SHIMS}:${SAFE_PATH}"
-    unset MAPBOX_CLI_VERSION MAPBOX_CLI_AUTH MAPBOX_INSTALL_TILESETS MAPBOX_TILESETS_CLI
+    unset MAPBOX_CLI_VERSION MAPBOX_CLI_AUTH
     unset MAPBOX_CLI_INSTALL_SOURCE MAPBOX_NO_MODIFY_PATH ZDOTDIR XDG_STATE_HOME
     # A HOME of its own, because the installer now writes a PATH line into the
     # shell's profile: no case may touch the real ~/.zshrc. /bin/sh picks
@@ -1065,27 +1058,6 @@ else
     expect_out 'never calls sudo on your behalf' 'does not offer to escalate'
     expect_no_file "${BIN_DIR}/mapbox" 'nothing was installed'
 fi
-
-# --- the Tilesets CLI ------------------------------------------------------
-
-start 'the Tilesets CLI is neither offered nor installed'
-new_case_env tilesets-gone
-shim pipx
-run_interactive y && status=0 || status=$?
-expect_status 0 "$status" 'exits 0'
-expect_no_out 'Tilesets CLI' 'says nothing about it'
-expect_no_out 'fake pipx' 'installs nothing'
-
-start 'MAPBOX_INSTALL_TILESETS=yes is told it is no longer installed'
-new_case_env tilesets-yes
-shim pipx
-export MAPBOX_INSTALL_TILESETS=yes
-run_piped && status=0 || status=$?
-expect_status 0 "$status" 'exits 0'
-expect_out 'The Tilesets CLI is no longer installed here' 'says why nothing was installed'
-expect_out 'mapbox tilesets and mapbox datasources' 'points to the native commands'
-expect_out 'pipx install mapbox-tilesets' 'and how to install it by hand'
-expect_no_out 'fake pipx' 'installs nothing'
 
 # --- the coding agent skill -------------------------------------------------
 

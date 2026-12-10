@@ -22,21 +22,19 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
-- `mapbox tilesets-cli` is deprecated and will be removed in the next major
-  version. Use `mapbox tilesets` and `mapbox datasources` instead. Until
-  then it works as before: each run prints a notice to stderr naming the
-  replacement for the command it forwards, and stdout and the exit code
-  are unchanged. `--schema` marks it `deprecated`, and `commands search`
-  halves its score. `delete-source`,
-  `upload-raster-source`, `list-activity` and `estimate-area` have no
-  replacement yet, so a script using them has only the proxy until then.
-  The mapping is in
-  [docs/commands.md](docs/commands.md#replacing-mapbox-tilesets-cli).
-- `install.sh` no longer offers to install the Python Tilesets CLI, and
-  `install.ps1` no longer explains it. `MAPBOX_INSTALL_TILESETS=yes` now
-  installs nothing and prints how to install it by hand
-  (`pipx install mapbox-tilesets`); `no` changes nothing. A provisioning
-  script that relied on it has to install `mapbox-tilesets` itself.
+- **Breaking**: `mapbox tilesets-cli` removed. It no longer runs the Python
+  Tilesets CLI: it fails with the `usage` error code and exit code 2, and
+  names the `mapbox tilesets` or `mapbox datasources` command that replaces
+  the one typed, such as `mapbox datasources upload` for `upload-source`.
+  `delete-source`, `upload-raster-source`, `list-activity` and
+  `estimate-area` have no replacement yet; run them with the Python
+  `tilesets` directly. It is no longer in `--help`, `--schema`,
+  `commands search` or generated skills, and `MapboxAccessToken` no longer
+  gets a note from `auth whoami`, since nothing reads it.
+- **Breaking**: `install.sh` no longer offers to install the Python Tilesets
+  CLI, and `install.ps1` no longer explains it. `MAPBOX_INSTALL_TILESETS` is
+  ignored; a provisioning script that relied on it has to install
+  `mapbox-tilesets` itself.
 - New `mapbox datasources upload <id> <file>` uploads a file to a
   datasource, creating the datasource first if it doesn't exist. The file
   goes up in one request, which commits it, and the upload's state is

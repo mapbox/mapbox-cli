@@ -133,8 +133,6 @@ pub(crate) struct Record {
     /// Command names from the command tree, never from argv.
     pub command: Vec<String>,
     pub invocation: Option<Invocation>,
-    /// The first word forwarded to `tilesets`, as typed.
-    pub tilesets_word: Option<String>,
     /// clap's name for why it refused the command line.
     pub usage_error: Option<String>,
     pub args: Vec<Arg>,
@@ -150,7 +148,6 @@ pub(crate) struct Record {
     pub auth_step: Option<&'static str>,
     pub update_notice: Option<String>,
     pub duration: Duration,
-    /// `None` for a `tilesets-cli` run that `exec`s, which never learns it.
     pub exit_code: Option<u32>,
     finished: bool,
 }
@@ -160,7 +157,6 @@ static RECORD: Mutex<Record> = Mutex::new(Record {
     argv: Vec::new(),
     command: Vec::new(),
     invocation: None,
-    tilesets_word: None,
     usage_error: None,
     args: Vec::new(),
     body_fields: Vec::new(),
@@ -227,20 +223,9 @@ pub fn set_parsed(
         with_record(|record| record.finished = true);
         return;
     }
-    let tilesets_word = (path.first().map(String::as_str) == Some(TILESETS))
-        .then(|| {
-            matches
-                .subcommand_matches(TILESETS)
-                .map(tilesets_cli::forwarded_args)
-                .and_then(|args| {
-                    args.iter()
-                        .map(|arg| arg.to_string_lossy().into_owned())
-                        .find(|arg| !arg.starts_with('-'))
-                })
-        })
-        .flatten();
     let mut args = vec![];
     let mut fields = vec![];
+    // The removed command's words are whatever was typed, a token included.
     if path.first().map(String::as_str) != Some(TILESETS) {
         let numeric = numeric_args(specs, &path);
         args.extend(given_args(leaf_command, leaf_matches, &numeric, false));
@@ -252,7 +237,6 @@ pub fn set_parsed(
     with_record(|record| {
         record.command = path;
         record.invocation = Some(invocation);
-        record.tilesets_word = tilesets_word;
         record.args = args;
         record.body_fields = fields;
         record.options = Some(options);
@@ -459,10 +443,6 @@ fn leaf<'a>(
     let mut current = matches;
     while let Some((name, sub)) = current.subcommand() {
         path.push(name.to_string());
-        if name == TILESETS && path.len() == 1 {
-            // Its forwarded words come back as subcommands of their own.
-            return (path, command.find_subcommand(name).unwrap_or(command), sub);
-        }
         // The word after `workflow run` names a workflow on this machine, and
         // a record keeps command paths, never what was typed as a value.
         if path == [crate::workflow::COMMAND, "run"] {
@@ -500,7 +480,7 @@ pub(crate) fn tree_path(app: &Command, words: impl IntoIterator<Item = String>) 
             Some(found) => {
                 path.push(found.get_name().to_string());
                 // See `leaf`: what follows `workflow run` is a workflow's name.
-                if found.get_name() == TILESETS || path == [crate::workflow::COMMAND, "run"] {
+                if path == [crate::workflow::COMMAND, "run"] {
                     break;
                 }
                 command = found;

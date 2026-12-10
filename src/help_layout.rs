@@ -59,7 +59,6 @@ const GROUPS: &[(&str, &[&str])] = &[
             "history",
             "doctor",
             "completion",
-            "tilesets-cli",
             "workflow",
             "uninstall",
             "report",
@@ -815,7 +814,7 @@ mod tests {
         // A style named "help" is a value, not a request: deleting it
         // prompts, and the prompt must keep its answer.
         assert!(!asks(&["styles", "delete", "help"]));
-        assert!(!asks(&["tilesets-cli", "--", "--help"]));
+        assert!(!asks(&["styles", "delete", "--", "--help"]));
         assert!(!asks(&["styles", "list"]));
     }
 
@@ -831,15 +830,15 @@ mod tests {
     #[test]
     fn a_code_span_keeps_the_punctuation_around_it() {
         assert_eq!(
-            shown("Run the Tilesets CLI (`tilesets`, installed separately)"),
+            shown("Print the schema (`--schema`, no token needed)"),
             [
-                "Run",
+                "Print",
                 "the",
-                "Tilesets",
-                "CLI",
-                "(tilesets,",
-                "installed",
-                "separately)"
+                "schema",
+                "(--schema,",
+                "no",
+                "token",
+                "needed)"
             ]
         );
         assert_eq!(

@@ -23,7 +23,7 @@ use crate::output;
 /// see [`crate::spec::Operation`]'s `deprecated`.
 pub struct Deprecation {
     /// The command as [`crate::typed_path`] reports it, minus `mapbox`:
-    /// `styles get`, `styles draft get`, `auth whoami`, `tilesets-cli`.
+    /// `styles get`, `styles draft get`, `auth whoami`.
     ///
     /// Two shapes are not keys here, and both look like they should be.
     /// **An alias cannot be named**: clap resolves one to its canonical name
@@ -31,33 +31,27 @@ pub struct Deprecation {
     /// an alias means making it a command of its own. **A bare service
     /// cannot be named** either: every service, and every intermediate
     /// command group, sets `subcommand_required(true)`, so `mapbox styles`
-    /// and `mapbox styles draft` both fail at parse and no lookup happens. `tilesets-cli` is the one exception, being a command
-    /// rather than a service. `every_deprecated_command_is_a_typeable_path`
+    /// and `mapbox styles draft` both fail at parse and no lookup happens.
+    /// `every_deprecated_command_is_a_typeable_path`
     /// in `main.rs` rejects both.
     pub command: &'static str,
     /// The crate version that deprecated it, so the warning can say how long
     /// the notice has been up rather than just that it exists.
     pub since: &'static str,
-    /// What to use instead, typed the same way. `None` where no single
-    /// command replaces it; the command may then name one itself through
-    /// [`warn_command_with`].
+    /// What to use instead, typed the same way. `None` where nothing
+    /// replaces it.
     pub replacement: Option<&'static str>,
 }
 
-/// `every_deprecated_command_is_a_typeable_path` in `main.rs` holds these to
-/// the real command tree, so an entry cannot quietly be a typo that warns
-/// nobody.
-pub const DEPRECATED_COMMANDS: &[Deprecation] = &[
-    // The native `tilesets` and `datasources` commands replace the Python
-    // CLI this forwards to. What replaces it depends on the command it
-    // forwards, so `tilesets_cli::warn_deprecated` names that instead of
-    // `replacement`.
-    Deprecation {
-        command: crate::tilesets_cli::COMMAND,
-        since: "1.2.0",
-        replacement: None,
-    },
-];
+/// Empty, and accurately so: nothing in the current surface is deprecated.
+///
+/// Here ahead of its first entry because the alternative is a rename
+/// shipping with no way to warn about it — a deprecation is only useful if
+/// it is announced *before* the removal, which means the mechanism has to
+/// predate the first one. `every_deprecated_command_is_a_command` in
+/// `main.rs` holds these to the real command tree, so the first entry cannot
+/// quietly be a typo that warns nobody.
+pub const DEPRECATED_COMMANDS: &[Deprecation] = &[];
 
 /// The key both halves look a command up by: what the person typed, minus
 /// `mapbox`.
@@ -84,13 +78,6 @@ pub fn warn_command(command: &str) {
     }
 }
 
-/// [`warn_command`], with `advice` in place of the entry's `replacement`.
-pub fn warn_command_with(command: &str, advice: &str) {
-    if let Some(entry) = find(command) {
-        output::progress(&format!("{} {advice}", notice_head(entry)));
-    }
-}
-
 /// Warns if the endpoint a command calls is deprecated in its own spec.
 ///
 /// Takes the operation rather than a bare flag so that it guards itself, the
@@ -106,20 +93,18 @@ pub fn warn_endpoint(op: &crate::spec::Operation, command: &str) {
 }
 
 /// Kept apart from the printing so the wording is testable without a
-/// process.
+/// process, which is the only way the empty table above can be covered at
+/// all: a test builds its own entry rather than the repo shipping a
+/// deprecation nobody asked for.
 fn command_notice(entry: &Deprecation) -> String {
-    let mut notice = notice_head(entry);
+    let mut notice = format!(
+        "Warning: `mapbox {}` has been deprecated since {} and will be removed in a later release.",
+        entry.command, entry.since
+    );
     if let Some(replacement) = entry.replacement {
         notice.push_str(&format!(" Use `mapbox {replacement}` instead."));
     }
     notice
-}
-
-fn notice_head(entry: &Deprecation) -> String {
-    format!(
-        "Warning: `mapbox {}` has been deprecated since {} and will be removed in a later release.",
-        entry.command, entry.since
-    )
 }
 
 /// Deliberately says nothing about the command's future: the endpoint's
@@ -179,9 +164,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_tilesets_cli_proxy_is_deprecated() {
-        let commands: Vec<&str> = DEPRECATED_COMMANDS.iter().map(|e| e.command).collect();
-        assert_eq!(commands, ["tilesets-cli"]);
+    fn nothing_is_deprecated_yet() {
+        assert!(DEPRECATED_COMMANDS.is_empty());
         assert!(find(&path("styles", "get-style")).is_none());
     }
 }

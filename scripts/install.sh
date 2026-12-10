@@ -42,11 +42,6 @@ INSTALL_DIR="${MAPBOX_INSTALL_DIR:-$HOME/.local/bin}"
 # edit here and a single edit there.
 REPO='https://github.com/mapbox/mapbox-cli'
 
-# Once answered the Tilesets CLI question, which went with the deprecated
-# `mapbox tilesets-cli` it served. Still read, so a script that sets it to
-# yes is told why nothing was installed.
-INSTALL_TILESETS="${MAPBOX_INSTALL_TILESETS:-}"
-
 # The install dir goes on PATH through the shell's profile unless this is set,
 # the same switch, read the same way, as install.ps1's registry edit: a fresh
 # Mac has no ~/.local/bin on PATH, so without it nearly every first install
@@ -232,8 +227,8 @@ ask_note() { printf '    %s%s%s\n' "$DIM" "$*" "$RESET"; }
 # Inside an ask_note: the command in the accent color, then back to dim.
 ask_cmd() { printf '%s%s%s%s' "$RESET" "$ACCENT" "$1" "$RESET$DIM"; }
 
-# Runs a command that can take a while and talks while it does (pipx, pip, a
-# coding agent's own `mcp add`). At a terminal, a spinner and the label sit on
+# Runs a command that can take a while and talks while it does (a coding
+# agent's own `mcp add`). At a terminal, a spinner and the label sit on
 # one line with the command's latest output dimmed under it, both erased when
 # it ends; elsewhere the label is printed once. Everything goes to <log>
 # either way, for a caller to show in full when it is the diagnosis.
@@ -288,7 +283,7 @@ run_live() { # label log stdout-file command...
     # up one line to start each frame, so a wrapped one pushes every frame
     # after it a line further down. So the log line is cut to what fits after
     # its indent, and line wrap is off while the spinner runs, which also
-    # covers a character drawn two columns wide (pipx's emoji) that a cut by
+    # covers a character drawn two columns wide (an emoji) that a cut by
     # character count lets through.
     run_width="$(stty size </dev/tty 2>/dev/null | cut -d' ' -f2)"
     # A pty with no size set, such as script(1)'s, reports 0: unknown, not narrow.
@@ -1105,18 +1100,6 @@ if agent_setup_allowed && { [ "$agents_found" = yes ] || [ -d "${HOME}/.vscode" 
         step_detail "${DIM}mapbox mcp install --global${RESET}"
     fi
     STEP_INDENT='  '
-fi
-
-# --- The Tilesets CLI ------------------------------------------------------
-#
-# No longer offered: only the deprecated `mapbox tilesets-cli` needs it, and
-# the native `mapbox tilesets` and `mapbox datasources` need nothing extra.
-# A script that still asks for it is told, rather than left wondering why
-# nothing was installed.
-
-if is_yes "$INSTALL_TILESETS"; then
-    step_skip "The Tilesets CLI is no longer installed here. Use ${ACCENT}mapbox tilesets${RESET} and ${ACCENT}mapbox datasources${RESET}."
-    step_detail "${DIM}The deprecated mapbox tilesets-cli still needs it: pipx install mapbox-tilesets${RESET}"
 fi
 
 # The log closes the step list: it is the record of those steps, and where

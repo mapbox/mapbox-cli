@@ -2,7 +2,7 @@
 
 Every command the CLI ships, including five auth commands, 41 API operations (35 across 9
 command groups, plus `directions`, `isochrone`, `map-match`, `matrix`,
-`places` and `report`), the tilesets-cli proxy, `completion` and `generate-skills`. Each is
+`places` and `report`), `completion` and `generate-skills`. Each is
 shown in both of its renderings. Which one you get is decided by `--output`, whose default
 (`auto`) reads stdout: a terminal gets the left column, a pipe or redirect
 gets the right one. See
@@ -24,8 +24,8 @@ it was found.
 
 Every API command's **Outputs** block below is that snapshot rather than a
 live reading, and is re-taken by hand — nothing schedules it and nothing
-enforces it. The auth, `completion`, `generate-skills`, `mcp` and
-tilesets-cli blocks are not captures: those are the CLI's own rendering,
+enforces it. The auth, `completion`, `generate-skills` and `mcp` blocks
+are not captures: those are the CLI's own rendering,
 which the test suite does cover.
 Nothing re-checks the captures in between, because what
 the Mapbox APIs return is not this repo's to monitor. What *is* ours — the
@@ -169,8 +169,6 @@ nests, and is typed `mapbox styles draft get`.
 [workflow.install](#mapbox-workflow-install) ·
 [workflow.uninstall](#mapbox-workflow-uninstall) ·
 [workflow.run](#mapbox-workflow-run)
-
-**[Tilesets CLI](#tilesets-cli)** (deprecated) — [tilesets-cli](#mapbox-tilesets-cli-args)
 
 Then [Errors](#errors) — the shape a failure takes in each mode.
 
@@ -3894,9 +3892,6 @@ API, vector from the Vector Tiles API, and `query` from the Tilequery API.
 They are one command group (#116) because a caller asking about a tileset
 is asking the same kind of question whichever API answers it.
 
-`mapbox tilesets` replaces the deprecated
-[`mapbox tilesets-cli`](#tilesets-cli) proxy, together with `mapbox datasources`.
-
 Reading a tileset, its recipe or its jobs, quoting a publish, and every
 change need `datasources:read` as well as a `tilesets:*` scope; `list` and
 `validate-recipe` don't. `mapbox auth login` asks for it, so anyone who
@@ -5386,9 +5381,7 @@ not just guidance about them — with a coding agent's own CLI.
 [`generate-skills`](#generate-skills).** Those write a directory this CLI
 fully owns. An MCP server has to be added to a config store that belongs to
 the *client*, which may already list other servers, so this shells out to
-the client's own tooling rather than editing that store directly — the same
-reasoning [`tilesets-cli`](#tilesets-cli) has for exec-ing `tilesets` rather
-than reimplementing it.
+the client's own tooling rather than editing that store directly.
 
 Against the hosted Mapbox MCP endpoints only — no token, no npm package, no
 Node version to manage. Four clients today, two different ways of driving
@@ -6664,8 +6657,8 @@ mapbox workflow run copy-style --style-id cmm28c5rm00bj01qz9hwp69qc \
 its arguments as written. A step marked `dry_run` in its `workflow.yaml` runs
 for real, so the plan can show what the rest would do with real data: a
 command step only if its command is known to change nothing (an API command
-that sends a `GET`, or a local read such as `config list`; never
-`tilesets-cli`), and a script step with
+that sends a `GET`, or a local read such as `config list`), and a script
+step with
 `MAPBOX_WORKFLOW_DRY_RUN=1` in its environment and the promise to write
 nothing. The CLI cannot check that promise: a script step runs as you, with
 your credentials, in a dry run as in a real one. Their outputs are under `results` in `-o json`. Every other step is
@@ -6721,109 +6714,6 @@ Steps
   5. Plan the copy                            python3 scripts/copy_style.py (ran its script in this dry run)
   6. Copy the fonts, the style and its icons  python3 scripts/copy_style.py (ran its script in this dry run)
 ```
-
----
-
-## Tilesets CLI
-
-### `mapbox tilesets-cli <args…>`
-
-> **Deprecated since 1.2.0**, and removed in the next major version. Use
-> `mapbox tilesets` and `mapbox datasources` instead: see [Replacing `mapbox
-> tilesets-cli`](#replacing-mapbox-tilesets-cli). Until it is removed it
-> works as before, and each run prints a notice to stderr naming the
-> replacement for the command it forwards. stdout and the exit code are
-> unchanged. Four commands have no replacement yet; the table lists them.
-
-Forwards everything verbatim to the separately installed `tilesets` binary
-(PyPI `mapbox-tilesets`). On Unix it `exec`s, so this process is replaced and
-never sees the child's output.
-
-#### Parameters
-
-| Parameter | Effect |
-| --- | --- |
-| Everything after the subcommand | Forwarded to `tilesets` untouched, including flags. |
-| `--token`, `-t` *(before it)* | Injected into the child's environment, never its argv. |
-| `--use-login` *(before it)* | Use stored credentials instead of `MAPBOX_ACCESS_TOKEN`. |
-| `--profile <name>` *(before it)* | Which stored credentials to use. |
-| `MAPBOX_TILESETS_CLI` | Path to a `tilesets` that is not on `PATH`. |
-
-Globals must come **before** `tilesets-cli`; written after it they are
-forwarded to the child, which does not know them. That earns a warning.
-
-`--output`/`-o` does not apply — output comes from `tilesets`. Passing it
-explicitly earns a warning; an exported `MAPBOX_OUTPUT` does not.
-
-#### Examples
-
-```sh
-mapbox tilesets-cli list user
-
-mapbox --use-login --profile work tilesets-cli upload-source user my-source data.geojson.ld
-```
-
-#### Outputs
-
-Whatever `tilesets` prints. It is not uniform, and it is not always JSON:
-
-<table>
-<tr><th width="50%"><code>tilesets list</code> — bare IDs</th><th width="50%"><code>tilesets list -v</code> — JSON Lines</th></tr>
-<tr><td>
-
-```
-user.cktok0000000000000000003c
-user.city-boundaries
-user.test-cli
-```
-
-</td><td>
-
-```json
-{"type":"vector","id":"user.city-boundaries",…}
-{"type":"vector","id":"user.test-cli",…}
-```
-
-</td></tr>
-</table>
-
-So `mapbox tilesets-cli list <user> | jq .` fails, and `-v` is what you want.
-`-v` output is JSON Lines, not an array — `jq .` works, `jq '.[0]'` does not.
-
-The fix is `--output json` upstream in
-[mapbox/tilesets-cli](https://github.com/mapbox/tilesets-cli); this CLI
-does not translate the flag itself, by design, to avoid masking upstream's
-own output contract.
-
-#### Replacing `mapbox tilesets-cli`
-
-The native commands run on Tilesets API v2 and the Interlaken API, on every
-platform and without Python. Their arguments differ from the Python
-commands', so check each one's section before swapping it into a script.
-A replacement is the closest command, not always a drop-in for a v1
-tileset or source.
-
-| `tilesets` command | Use instead |
-| --- | --- |
-| `list` | `mapbox tilesets list` |
-| `create` | `mapbox tilesets create` |
-| `update` | `mapbox tilesets update` |
-| `delete` | `mapbox tilesets delete` |
-| `view-recipe` | `mapbox tilesets get-recipe` |
-| `update-recipe` | `mapbox tilesets update-recipe` |
-| `validate-recipe` | `mapbox tilesets validate-recipe` |
-| `publish`, `publish-changesets` | `mapbox tilesets publish` |
-| `jobs` | `mapbox tilesets list-jobs` |
-| `status` | `mapbox tilesets list-jobs --limit 1` |
-| `job` | `mapbox tilesets get-job` |
-| `tilejson` | `mapbox tilesets get-tilejson` |
-| `list-sources` | `mapbox datasources list` |
-| `view-source` | `mapbox datasources get` |
-| `view-changeset` | `mapbox datasources get-version` |
-| `upload-source`, `add-source`, `upload-changeset` | `mapbox datasources upload` |
-| `delete-changeset` | `mapbox datasources set-branch` |
-| `validate-source` | `mapbox datasources validate-geojson` |
-| `delete-source`, `upload-raster-source`, `list-activity`, `estimate-area` | No `mapbox` command yet |
 
 ---
 

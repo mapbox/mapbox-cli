@@ -6,8 +6,7 @@
 //! the agent and may already list other servers, so writing it directly
 //! would mean parsing and rewriting someone else's file. Every client here
 //! offers its own way to do that write instead, so this shells out rather
-//! than reimplementing it — the same reasoning [`crate::tilesets_cli`] has
-//! for exec-ing `tilesets` rather than reimplementing it.
+//! than reimplementing it.
 //!
 //! # Servers and clients
 //!
@@ -138,9 +137,8 @@ struct Client {
     /// `--client` value.
     flag: &'static str,
     label: &'static str,
-    /// Overrides which binary answers to `flag`, the same escape hatch
-    /// `MAPBOX_TILESETS_CLI` gives `tilesets_cli` — a binary not on `PATH`,
-    /// or a wrapper script standing in for it in a test.
+    /// Overrides which binary answers to `flag`: a binary not on `PATH`, or a
+    /// wrapper script standing in for it in a test.
     binary_env: &'static str,
     default_binary: &'static str,
     kind: ClientKind,
@@ -223,8 +221,7 @@ const CLIENTS: &[Client] = &[
 
 impl Client {
     /// The binary to run: the override if set to something non-empty,
-    /// otherwise the bare name resolved against `PATH` — identical to
-    /// `tilesets_cli::binary`.
+    /// otherwise the bare name resolved against `PATH`.
     fn binary(&self) -> PathBuf {
         match std::env::var_os(self.binary_env) {
             Some(path) if !path.is_empty() => PathBuf::from(path),

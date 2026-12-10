@@ -22,6 +22,15 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- New `mapbox datasources upload <id> <file>` uploads a file to a
+  datasource, creating the datasource first if it doesn't exist. The file
+  goes up in one request, which commits it, and the upload's state is
+  printed. Files up to 300 MiB are accepted; a larger one fails with the
+  new error code `file_too_large` before anything is sent. `--operation`
+  and `--branch` pass through to the API. An upload the API reports as
+  `failed` or `retry` exits with the new error code `upload_failed`, a file
+  that changed size while it was sent with `file_changed`, and a 2xx answer
+  it can't use with `unexpected_response`.
 - New `mapbox datasources validate-geojson` checks GeoJSON from a file or
   stdin before an upload, against RFC 7946 and the formats the Datasources
   API reads. At the first invalid feature it exits 1 with `invalid_geojson`.

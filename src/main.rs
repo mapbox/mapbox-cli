@@ -41,6 +41,7 @@ mod commands;
 mod completion;
 mod config;
 mod confirm;
+mod datasources_upload;
 mod dated_jsonl;
 mod deprecation;
 mod detach;
@@ -280,6 +281,49 @@ fn takes_hyphen_leading_value(param: &spec::Parameter) -> bool {
     HYPHEN_LEADING_VALUE_PARAMS.contains(&param.name.as_str())
 }
 
+/// The flag for a spec's query parameter. Shared with `datasources upload`,
+/// whose flags are its upload-start operation's query parameters.
+fn param_flag(param: &spec::Parameter, in_header: bool) -> Arg {
+    if param.is_boolean {
+        // Present means `true`, as before, and `--flag=false` sends
+        // `false`: several of these default to true at the API
+        // (`attribution`, `autocomplete`, `dedupe`), so a bare switch
+        // could only ever send the default. The `=` is required so the
+        // optional value cannot take the next positional for itself.
+        Arg::new(param.arg_name.clone())
+            .long(param.arg_name.clone())
+            .num_args(0..=1)
+            .require_equals(true)
+            .default_missing_value("true")
+            .value_name("true|false")
+            .value_parser(PossibleValuesParser::new(["true", "false"]))
+            .hide_possible_values(true)
+            .help(help_text(param))
+    } else {
+        let mut arg = Arg::new(param.arg_name.clone())
+            .long(param.arg_name.clone())
+            .required(param.required)
+            .allow_hyphen_values(takes_hyphen_leading_value(param))
+            .help(help_text(param));
+
+        // The spec says what a value may be; until now that only reached
+        // the help text, so a typo travelled to the API and came back as
+        // whatever that endpoint says about bad input — often a 404 that
+        // blames the wrong thing entirely.
+        if !param.enum_values.is_empty() {
+            arg = arg.value_parser(PossibleValuesParser::new(&param.enum_values));
+        } else if let Some(kind) = param.numeric {
+            arg = arg.value_parser(numeric_parser(kind));
+        } else if HYPHEN_LEADING_VALUE_PARAMS.contains(&param.name.as_str()) {
+            arg = arg.value_parser(hyphen_leading_value_parser());
+        } else if in_header {
+            arg = arg.value_parser(HeaderValueParser);
+        }
+
+        arg
+    }
+}
+
 fn build_operation_command(op: &spec::Operation) -> Command {
     // The marker goes in the one-line `about`, which is what a service's
     // help *lists*: someone choosing between commands sees it before running
@@ -350,46 +394,7 @@ fn build_operation_command(op: &spec::Operation) -> Command {
         .map(|param| (param, false))
         .chain(op.header_params.iter().map(|param| (param, true)));
     for (param, in_header) in flags {
-        let arg = if param.is_boolean {
-            // Present means `true`, as before, and `--flag=false` sends
-            // `false`: several of these default to true at the API
-            // (`attribution`, `autocomplete`, `dedupe`), so a bare switch
-            // could only ever send the default. The `=` is required so the
-            // optional value cannot take the next positional for itself.
-            Arg::new(param.arg_name.clone())
-                .long(param.arg_name.clone())
-                .num_args(0..=1)
-                .require_equals(true)
-                .default_missing_value("true")
-                .value_name("true|false")
-                .value_parser(PossibleValuesParser::new(["true", "false"]))
-                .hide_possible_values(true)
-                .help(help_text(param))
-        } else {
-            let mut arg = Arg::new(param.arg_name.clone())
-                .long(param.arg_name.clone())
-                .required(param.required)
-                .allow_hyphen_values(takes_hyphen_leading_value(param))
-                .help(help_text(param));
-
-            // The spec says what a value may be; until now that only reached
-            // the help text, so a typo travelled to the API and came back as
-            // whatever that endpoint says about bad input — often a 404 that
-            // blames the wrong thing entirely.
-            if !param.enum_values.is_empty() {
-                arg = arg.value_parser(PossibleValuesParser::new(&param.enum_values));
-            } else if let Some(kind) = param.numeric {
-                arg = arg.value_parser(numeric_parser(kind));
-            } else if HYPHEN_LEADING_VALUE_PARAMS.contains(&param.name.as_str()) {
-                arg = arg.value_parser(hyphen_leading_value_parser());
-            } else if in_header {
-                arg = arg.value_parser(HeaderValueParser);
-            }
-
-            arg
-        };
-
-        cmd = cmd.arg(arg);
+        cmd = cmd.arg(param_flag(param, in_header));
     }
 
     if let Some(body) = &op.body {
@@ -799,7 +804,15 @@ fn build_app(specs: &[ServiceSpec]) -> Command {
         .iter()
         .filter(|svc| svc.operations.iter().any(|op| op.is_exposed()))
     {
-        app = app.subcommand(build_service_command(svc));
+        let mut service = build_service_command(svc);
+        // Hand-written, but under the generated group, since it sends that
+        // spec's own upload steps.
+        if svc.name == datasources_upload::SERVICE {
+            if let Some(upload) = datasources_upload::command(svc) {
+                service = service.subcommand(upload);
+            }
+        }
+        app = app.subcommand(service);
     }
 
     // All three write to the credential store, so all three take
@@ -1650,6 +1663,65 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
             Some(("profiles", _)) => auth::profiles(matches, mode)?,
             _ => unreachable!("`auth` sets subcommand_required(true)"),
         },
+        // Ahead of the generic service arm, whose walk would look for an
+        // operation named `upload`. Token and username resolve the way they
+        // do there.
+        Some((datasources_upload::SERVICE, svc_matches))
+            if svc_matches.subcommand_name() == Some(datasources_upload::COMMAND) =>
+        {
+            let (_, upload_matches) = svc_matches
+                .subcommand()
+                .expect("the subcommand was just matched by name");
+            let svc = specs
+                .iter()
+                .find(|s| s.name == datasources_upload::SERVICE)
+                .expect("the datasources spec is bundled");
+            let dry_run = executor::wants_dry_run(upload_matches);
+            let stored_creds = if dry_run {
+                auth::load_credentials(profile)
+            } else {
+                auth::load_fresh_credentials(debug, profile)
+            };
+            let resolved = auth::resolve_token(
+                matches,
+                use_login,
+                stored_creds.as_ref().map(|c| c.access_token.as_str()),
+            );
+            let token = resolved.as_ref().map(|(_, token)| token.clone());
+            if use_login && token.is_none() {
+                return Err(no_stored_credentials(profile));
+            }
+            if let Some((source, token)) = &resolved {
+                run_record::set_token(*source, token);
+            }
+            let username: Option<String> = matches
+                .get_one::<String>("username")
+                .cloned()
+                .or_else(|| stored_creds.as_ref().and_then(|c| c.username.clone()));
+            let flags = executor::RunFlags {
+                debug,
+                assume_yes,
+                dry_run,
+                timeout: http::requested(matches),
+                referer: None,
+            };
+            let refresh = || auth::load_fresh_credentials(debug, profile).map(|c| c.access_token);
+            let from_login = matches!(resolved, Some((auth::TokenSource::Login, _)));
+            let token = datasources_upload::Token {
+                token,
+                refresh: from_login.then_some(&refresh as &dyn Fn() -> Option<String>),
+            };
+            let auth_fix = |e: anyhow::Error| auth::with_auth_fix(e, matches, use_login, profile);
+            datasources_upload::run(
+                svc,
+                upload_matches,
+                token,
+                &auth_fix,
+                username.as_deref(),
+                flags,
+                mode,
+            )?
+        }
         Some((svc_name, svc_matches)) => {
             let svc = specs
                 .iter()

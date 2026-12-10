@@ -39,7 +39,7 @@ const EXTRA_QUERY_ENV: &str = "MAPBOX_CLI_EXTRA_QUERY";
 /// a `Link` target — a URL's query component accepts nearly anything, so
 /// there is no realistic malformed value to reject; unset or empty yields
 /// nothing.
-fn extra_query_from_env() -> Vec<(String, String)> {
+pub(crate) fn extra_query_from_env() -> Vec<(String, String)> {
     let raw = match std::env::var(EXTRA_QUERY_ENV) {
         Ok(raw) if !raw.is_empty() => raw,
         _ => return vec![],
@@ -184,22 +184,7 @@ fn dispatch(
     }
 
     if path.contains('{') {
-        let missing: Vec<&str> = path
-            .split('{')
-            .skip(1)
-            .filter_map(|s| s.split('}').next())
-            .collect();
-        return Err(CliError::new(
-            "missing_path_parameters",
-            format!(
-                "Missing required path parameters: {}. Use --username / MAPBOX_USERNAME for {{username}}/{{owner}}/{{account}}.",
-                missing.join(", ")
-            ),
-        )
-        // The message above names the two ways to supply an account; this
-        // adds the command that checks whether a login already supplies it.
-        .with_remedy(Remedy::default().with_action(Some("mapbox auth whoami".to_string())))
-        .into());
+        return Err(missing_path_parameters(&path));
     }
 
     let url = format!("{}{}", op.base_url, path);
@@ -667,7 +652,7 @@ pub(crate) fn redacted_request_url(url: &reqwest::Url) -> String {
 /// URL has to strip it. `--debug` has always done this; the dry run needs
 /// it even more, since the request *is* its output — the part most likely
 /// to get pasted into an issue or captured whole by CI.
-fn redacted_url(url: &str, query: &[(String, String)]) -> String {
+pub(crate) fn redacted_url(url: &str, query: &[(String, String)]) -> String {
     let rendered: Vec<String> = query
         .iter()
         .map(|(name, value)| {
@@ -731,8 +716,9 @@ fn encode_query_value(value: &str) -> String {
 ///
 /// The single place deciding what may be printed. Both renderings of the
 /// query — the URL line and the JSON object — go through this, so the
-/// rule can't drift between the two.
-fn shown_value<'a>(name: &str, value: &'a str) -> &'a str {
+/// rule can't drift between the two. `datasources upload` builds its dry
+/// run's query objects with it too.
+pub(crate) fn shown_value<'a>(name: &str, value: &'a str) -> &'a str {
     if name == ACCESS_TOKEN {
         REDACTED
     } else {
@@ -1508,6 +1494,52 @@ fn path_segment_for<'a>(service: &str, param: &Parameter, value: &'a str) -> Res
     } else {
         path_segment(&param.name, value)
     }
+}
+
+/// `op`'s URL with its path filled from `values`, by parameter name, rather
+/// than from a command's arguments: for a hand-written command that sends a
+/// spec's operation, such as `datasources upload`. Same escaping and same
+/// error for a missing value as [`dispatch`].
+pub(crate) fn operation_url(
+    op: &Operation,
+    username: Option<&str>,
+    values: &[(&str, &str)],
+) -> Result<String> {
+    let mut path = op.path_template.clone();
+    if let Some(u) = username {
+        for placeholder in ACCOUNT_PLACEHOLDERS {
+            path = path.replace(&format!("{{{placeholder}}}"), u);
+        }
+    }
+    for param in &op.path_params {
+        if let Some((_, val)) = values.iter().find(|(name, _)| *name == param.name) {
+            let safe = path_segment_for(&op.service, param, val)?;
+            path = substitute_path_param(&path, &param.name, &safe, param.required);
+        }
+    }
+    if path.contains('{') {
+        return Err(missing_path_parameters(&path));
+    }
+    Ok(format!("{}{}", op.base_url, path))
+}
+
+fn missing_path_parameters(path: &str) -> anyhow::Error {
+    let missing: Vec<&str> = path
+        .split('{')
+        .skip(1)
+        .filter_map(|s| s.split('}').next())
+        .collect();
+    CliError::new(
+        "missing_path_parameters",
+        format!(
+            "Missing required path parameters: {}. Use --username / MAPBOX_USERNAME for {{username}}/{{owner}}/{{account}}.",
+            missing.join(", ")
+        ),
+    )
+    // The message above names the two ways to supply an account; this
+    // adds the command that checks whether a login already supplies it.
+    .with_remedy(Remedy::default().with_action(Some("mapbox auth whoami".to_string())))
+    .into()
 }
 
 fn substitute_path_param(path: &str, name: &str, value: &str, required: bool) -> String {

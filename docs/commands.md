@@ -563,8 +563,10 @@ telling apart:
   `get-legacy-grid` and `get-legacy-tile` are the retired v1–v3 API, which
   cannot succeed with any token this CLI can hold; `datasources`' three
   upload steps (start, send a part, commit) only work in order, with the
-  upload id carried between them, so none is a command of its own.
-  `WITHHELD_OPERATIONS` in `src/spec.rs` keeps the reasons next to the names.
+  upload id carried between them, so none is a command of its own;
+  `datasources upload` sends the start step with the whole file, which
+  needs neither of the others. `WITHHELD_OPERATIONS` in
+  `src/spec.rs` keeps the reasons next to the names.
 - **Curated out of the spec itself.** `search`'s `suggest` and
   `retrieve/{id}` are in neither list — they were never written into
   `custom-openapi/search/openapi/search.yaml` to begin with, since both need
@@ -969,13 +971,14 @@ The data tilesets are built from, on the
 [Interlaken API](https://docs.mapbox.com/api/maps/interlaken/). Each upload
 to a datasource makes a numbered version, and named branches point at
 versions. A new datasource has no versions and no branches; an upload
-writes to `main` unless it names another branch. Seven operations.
-Uploading has none: its three steps are withheld, see
-[above](#api-command-groups). `validate-geojson` is not an operation: it
-checks a file before an upload, locally.
+writes to `main` unless it names another branch. Seven operations, and
+`upload`, which sends the start step that is withheld as a command of its
+own, see [above](#api-command-groups). `validate-geojson` is not an
+operation: it checks a file before an upload, locally.
 
 `list` needs `datasources:list`; `get`, `get-version` and `upload-status`
 need `datasources:read`; `create`, `set-branch` and `delete-branch` need
+`datasources:write`; `upload` needs `datasources:read` and
 `datasources:write`. `mapbox auth login` asks for all three, so anyone who
 logged in before it did needs to run it again: the scope set is fixed when
 the login client registers.
@@ -1270,9 +1273,8 @@ mapbox datasources upload-status volcanoes 3fa85f64-5717-4562-b3fc-2c963f66afa6 
 
 #### Outputs
 
-This CLI can't start an upload yet, so the upload read here was started
-with the API directly: a two-point GeoJSON file, sent in one request. Once
-`completed`:
+The upload read here was started with the API directly: a two-point
+GeoJSON file, sent in one request. Once `completed`:
 
 <table>
 <tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
@@ -1306,6 +1308,103 @@ Tip: `-o json` for the response as the API sent it.
 
 Read straight after the upload started, `status` was `committed`,
 `ingested_chunks` was 0, and there was no `version`.
+
+### `mapbox datasources upload`
+
+Upload a file to a datasource, creating the datasource first if it doesn't
+exist. Requires `datasources:read` and `datasources:write`.
+
+The file is sent in one request, which also commits the upload. Files up
+to 300 MiB are accepted; a larger one fails with `file_too_large` before
+anything is sent. The limit will rise once the command can send a
+multipart upload, with no change to its arguments or output.
+
+The datasource itself has no such limit, so larger data can go up in
+pieces of up to 300 MiB:
+
+- Split it between features. Line-delimited GeoJSON splits at any line
+  break; a GeoJSON `FeatureCollection` has to become several, each whole.
+  Compress each piece on its own.
+- Upload each piece. `append`, the default operation, adds it to the
+  branch. To replace the data, upload the first with
+  `--operation overwrite`.
+- Each upload moves the branch to a new version once it is ingested, which
+  can be minutes after the command returns, so until the last one is in,
+  the branch holds part of the data.
+- `append` doesn't skip features already there. If a piece fails, wait
+  until `upload-status` says the pieces before it are `completed`, then
+  wait longer, since the failed one may still have been committed and a
+  large piece can take a while to ingest.
+  Then compare the `feature_count` that `get-version` reports for the
+  branch's version with the features sent, before sending anything again.
+
+An upload the API refuses with a `4xx`, such as a `422` for a format it
+can't ingest, ingested nothing. One that times out, loses its connection,
+or gets a `5xx` or `409` may still have been committed, and without its
+upload id there is no looking it up. With `append`, a second upload adds
+the data twice, so its error says to check the datasource's branches with
+`get` before running again; a new version appears only once the upload is
+ingested, which can take a while for a large file. With `overwrite`,
+running again is safe. Ingestion continues after the command returns, and
+`upload-status` reports on it. If the answer already says the upload
+`failed` or needs a `retry`, the command exits with the error code
+`upload_failed`. If the file changes size while it is sent, the command
+exits with the error code `file_changed`: a file that ran out before all
+of it was sent ingested nothing; otherwise the upload was committed with
+the bytes there were at the start.
+
+The upload has 15 minutes, or longer for a file over about 110 MB: its
+size at 1 Mbit/s. The other requests have 60 seconds. `--timeout` sets
+all of them.
+
+A login's token is refreshed during a long upload when it is about to
+expire. A token from `--token` or `MAPBOX_ACCESS_TOKEN` is used as given.
+
+#### Parameters
+
+`<id>` is the datasource's id. `<file>` is the file to upload, up to
+300 MiB. Its format
+is read from the file itself: GeoJSON or line-delimited GeoJSON,
+gzip-compressed or not, or another common geospatial format such as KML,
+GPX or FlatGeobuf.
+
+| Parameter | Effect |
+| --- | --- |
+| `--operation <operation>` | `append`, the default, adds the data to the branch. `overwrite` replaces the branch's contents. |
+| `--branch <branch>` | The branch to write to. Defaults to `main`. |
+
+`--dry-run` prints every request the upload would send without sending
+any.
+
+#### Examples
+
+```sh
+mapbox datasources upload earthquakes earthquakes.geojson --username user
+mapbox datasources upload earthquakes earthquakes.geojson.gz --username user \
+  --operation overwrite --branch staging
+```
+
+#### Outputs
+
+Not captured live. Progress goes to stderr, after a line saying the
+datasource was created if it was:
+
+```text
+Created datasource earthquakes.
+Uploading earthquakes.geojson (0.3 MiB)
+```
+
+On a terminal, a line below it is redrawn with how much has been sent, then
+how long the API has been committing it, and cleared when the request ends.
+Not when the command runs in the background or under an AI coding agent,
+nor in an editor's terminal it can't tell apart from one.
+
+The upload's state goes to stdout. The API's documented response, which
+`-o text` renders as a field list:
+
+```json
+{"upload_id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","owner":"user","id":"earthquakes","upload_type":"singlepart","operation":"append","branch":"main","status":"committed"}
+```
 
 ### `mapbox datasources validate-geojson`
 
@@ -6824,8 +6923,12 @@ faults and are not:
 | `missing_path_parameters` | A `{username}`/`{owner}`/`{account}` placeholder went unresolved. |
 | `invalid_path_parameter` | A path parameter was `.` or `..`, which would move the request to a different endpoint. Other URL syntax in a path parameter (`/`, `?`, `#`, `\`) is percent-encoded rather than refused, so it names a segment instead of changing the URL's shape. |
 | `invalid_data` | `--data` was not valid JSON, or a `@<path>`/`@-` body was empty. |
-| `invalid_file` | Input could not be read: a file named by `--file` or by `--data @<path>`, or the file or stdin `datasources validate-geojson` checks, including a path there that is not a regular file. Also a `@<path>` that is not valid UTF-8, which a JSON body has to be. |
+| `invalid_file` | Input could not be read: a file named by `--file` or by `--data @<path>`, the file given to `datasources upload`, which is also refused when it is empty, or the file or stdin `datasources validate-geojson` checks, including a path there that is not a regular file. Also a `@<path>` that is not valid UTF-8, which a JSON body has to be. |
 | `invalid_geojson` | `datasources validate-geojson` found an invalid feature, or input it cannot read as GeoJSON. For an invalid feature, the message names its index, counted from 0. |
+| `file_too_large` | The file given to `datasources upload` is over the size it can upload, now 300 MiB. Nothing was sent. |
+| `file_changed` | The file given to `datasources upload` changed size while it was sent. If it shrank before all of it was sent, the request ended early and nothing was ingested. Otherwise the upload was committed with the bytes there were at the start, and `next_actions` names its `upload-status`. |
+| `upload_failed` | `datasources upload` committed, and the answer says the upload `failed` or needs a `retry`. The message carries the API's reason. |
+| `unexpected_response` | `datasources upload` got a 2xx answer it can't use. A body that isn't JSON or has no upload id means the upload was committed anyway, so check the datasource's branches with `get` rather than running the command again. An upload of another type than `singlepart` means nothing was ingested. |
 | `binary_response` | The response was bytes and stdout is a terminal. Redirect it to a file. |
 | `missing_subcommand` | A command group was named with no operation. |
 | `cancelled` | A delete was declined at the confirmation prompt, and nothing was sent; or `workflow run` was interrupted (Ctrl-C, or on Unix SIGTERM or SIGHUP), and the steps after the current one did not run. |

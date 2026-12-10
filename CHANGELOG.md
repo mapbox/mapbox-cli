@@ -22,7 +22,7 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
-## 2.0.0 - 2026-12-10
+## 2.0.0 - 2026-12-14
 
 - The `mapbox · v<version>` banner is no longer printed when stdout is
   captured or redirected, as in `id=$(mapbox …)` or `mapbox … > file`,

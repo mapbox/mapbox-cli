@@ -1069,7 +1069,8 @@ fn cli() -> u8 {
         // a copy of the tree that requires nothing, and lets clap — not a
         // scan of argv — say whether `--schema` was really what was written.
         Err(e) => {
-            if let Some(removed) = deprecation::removed(&e) {
+            if let Some(removed) = deprecation::removed(&e, &help_layout::for_parsing(app.clone()))
+            {
                 run_record::set_unparsed(&app, &raw_argv, e.kind());
                 output::emit_error(Mode::early(&raw_argv), &removed.into());
                 return 2;

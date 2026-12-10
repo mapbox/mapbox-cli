@@ -174,9 +174,6 @@ fn every_command_the_cli_ships_is_completable_in_every_shell() {
         let missing: Vec<String> = paths
             .iter()
             .flatten()
-            // `<args…>` is the tilesets proxy's forwarded argv, not a word
-            // anything completes.
-            .filter(|word| !word.starts_with('<'))
             .filter(|word| !script.contains(word.as_str()))
             .cloned()
             .collect();

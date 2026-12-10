@@ -133,6 +133,22 @@ fn asking_about_the_removed_command_is_the_removal_error() {
     }
 }
 
+/// Only `mapbox tilesets-cli` was a command, so the name under a service is
+/// an ordinary unknown subcommand.
+#[test]
+fn the_name_under_a_service_is_not_the_removal_error() {
+    for args in [
+        &["styles", "tilesets-cli"][..],
+        &["tilesets", "tilesets-cli"][..],
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let err = stderr(&output);
+        assert!(!err.contains("has been removed"), "{args:?}: {err}");
+        assert!(err.contains("unrecognized subcommand"), "{args:?}: {err}");
+    }
+}
+
 /// It is gone from the tree, so clap never suggests it for a typo.
 #[test]
 fn a_typo_is_not_pointed_at_the_removed_command() {

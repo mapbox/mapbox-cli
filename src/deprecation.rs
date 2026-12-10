@@ -104,16 +104,25 @@ pub const REMOVED_COMMAND: &str = "tilesets-cli";
 /// Where [`REMOVED_COMMAND`]'s users should go instead.
 pub const REMOVED_COMMAND_REPLACEMENTS: [&str; 2] = ["tilesets", "datasources"];
 
-/// The error to report in place of `err`, when `err` is clap refusing
-/// [`REMOVED_COMMAND`]. Asking clap rather than scanning argv keeps a value
-/// that happens to be `tilesets-cli` from counting. Nothing typed is echoed,
-/// since a word after the name can be a token.
-pub fn removed(err: &clap::Error) -> Option<CliError> {
+/// The error to report in place of `err`, when `err` is `root`, the command
+/// that parsed, refusing [`REMOVED_COMMAND`]. Asking clap rather than
+/// scanning argv keeps a value that happens to be `tilesets-cli` from
+/// counting. Nothing typed is echoed, since a word after the name can be a
+/// token.
+pub fn removed(err: &clap::Error, root: &clap::Command) -> Option<CliError> {
     if err.kind() != ErrorKind::InvalidSubcommand {
         return None;
     }
     match err.get(ContextKind::InvalidSubcommand) {
         Some(ContextValue::String(name)) if name == REMOVED_COMMAND => {}
+        _ => return None,
+    }
+    // The error doesn't say which command refused the name, but its usage
+    // line is that command's. Under `mapbox styles` the name is just an
+    // unknown subcommand.
+    match err.get(ContextKind::Usage) {
+        Some(ContextValue::StyledStr(usage))
+            if usage.to_string() == root.clone().render_usage().to_string() => {}
         _ => return None,
     }
     let [first, second] = REMOVED_COMMAND_REPLACEMENTS;
@@ -201,12 +210,16 @@ mod tests {
         assert!(!notice.contains("will be removed"), "{notice}");
     }
 
-    /// What clap says about this command line, handed to [`removed`].
+    /// What clap says about this command line, handed to [`removed`] the way
+    /// `main` does.
     fn parsed(args: &[&str]) -> Option<CliError> {
-        let err = crate::build_app(&[])
+        let specs = crate::spec::effective_services().expect("the bundled specs parse");
+        let parser = crate::help_layout::for_parsing(crate::build_app(&specs));
+        let err = parser
+            .clone()
             .try_get_matches_from(std::iter::once("mapbox").chain(args.iter().copied()))
             .expect_err("the line is refused");
-        removed(&err)
+        removed(&err, &parser)
     }
 
     #[test]
@@ -228,6 +241,10 @@ mod tests {
         assert!(parsed(&["help", "tilesets-cli"]).is_some());
 
         assert!(parsed(&["tileset", "list"]).is_none());
+        // Under a service it is an ordinary unknown subcommand.
+        assert!(parsed(&["styles", "tilesets-cli"]).is_none());
+        assert!(parsed(&["tilesets", "tilesets-cli"]).is_none());
+        assert!(parsed(&["help", "styles", "tilesets-cli"]).is_none());
     }
 
     #[test]

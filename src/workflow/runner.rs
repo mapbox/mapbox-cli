@@ -625,8 +625,7 @@ fn execute(
 }
 
 /// A step's stdout as a value: one JSON document, or else the text. JSON
-/// Lines, such as `tilesets-cli list -v`'s, stay whole as text rather than
-/// losing all but one line.
+/// Lines stay whole as text rather than losing all but one line.
 fn step_output(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_string()))
 }

@@ -119,10 +119,19 @@ pub fn removed(err: &clap::Error, root: &clap::Command) -> Option<CliError> {
     }
     // The error doesn't say which command refused the name, but its usage
     // line is that command's. Under `mapbox styles` the name is just an
-    // unknown subcommand.
+    // unknown subcommand. The binary's name is skipped: clap takes it from
+    // argv, so on Windows the error says `mapbox.exe`.
+    let after_bin_name = |usage: String| -> String {
+        usage
+            .split_whitespace()
+            .skip(2)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     match err.get(ContextKind::Usage) {
         Some(ContextValue::StyledStr(usage))
-            if usage.to_string() == root.clone().render_usage().to_string() => {}
+            if after_bin_name(usage.to_string())
+                == after_bin_name(root.clone().render_usage().to_string()) => {}
         _ => return None,
     }
     let [first, second] = REMOVED_COMMAND_REPLACEMENTS;
@@ -213,13 +222,23 @@ mod tests {
     /// What clap says about this command line, handed to [`removed`] the way
     /// `main` does.
     fn parsed(args: &[&str]) -> Option<CliError> {
+        parsed_as("mapbox", args)
+    }
+
+    fn parsed_as(bin: &str, args: &[&str]) -> Option<CliError> {
         let specs = crate::spec::effective_services().expect("the bundled specs parse");
         let parser = crate::help_layout::for_parsing(crate::build_app(&specs));
         let err = parser
             .clone()
-            .try_get_matches_from(std::iter::once("mapbox").chain(args.iter().copied()))
+            .try_get_matches_from(std::iter::once(bin).chain(args.iter().copied()))
             .expect_err("the line is refused");
         removed(&err, &parser)
+    }
+
+    #[test]
+    fn the_binary_name_does_not_matter() {
+        assert!(parsed_as("mapbox.exe", &["tilesets-cli"]).is_some());
+        assert!(parsed_as("mapbox.exe", &["styles", "tilesets-cli"]).is_none());
     }
 
     #[test]

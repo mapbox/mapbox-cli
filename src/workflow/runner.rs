@@ -621,7 +621,14 @@ fn execute(
     if text.is_empty() {
         return Ok(Value::Null);
     }
-    Ok(serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_string())))
+    Ok(step_output(text))
+}
+
+/// A step's stdout as a value: one JSON document, or else the text. JSON
+/// Lines, such as `tilesets-cli list -v`'s, stay whole as text rather than
+/// losing all but one line.
+fn step_output(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_string()))
 }
 
 enum ArgShape {
@@ -907,6 +914,13 @@ mod tests {
         );
         let files: Files = [(PathBuf::from(DEFINITION_FILE), yaml.into_bytes())].into();
         parse("t", &files).expect("valid")
+    }
+
+    #[test]
+    fn a_step_that_prints_json_lines_keeps_every_line() {
+        assert_eq!(step_output("{\"id\":\"x\"}"), json!({"id": "x"}));
+        let lines = "{\"id\":\"a\"}\n{\"id\":\"b\"}";
+        assert_eq!(step_output(lines), Value::String(lines.to_string()));
     }
 
     /// A dry run sends every step it runs, so a command step can be in one

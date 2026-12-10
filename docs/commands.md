@@ -597,7 +597,7 @@ either.
 | `--profile <name>` | Which stored credentials to use. |
 | `--output`, `-o` | `auto` \| `text` \| `json`. |
 | `--id <value>` | On an API command that returns a list, print just the row with that `id` or `name`. Any other command rejects it. |
-| `--quiet`, `-q` | Don't print the `mapbox · v<version>` banner, which goes to stderr and only when stderr is a terminal, the note after a download, or a workflow step's details. Also `MAPBOX_QUIET`. |
+| `--quiet`, `-q` | Don't print the `mapbox · v<version>` banner, which goes to stderr and only when both stderr and stdout are a terminal, the note after a download, or a workflow step's details. Also `MAPBOX_QUIET`. |
 | `--no-color` | Turn off color in help, errors and text output. Same as `NO_COLOR`; wins over `FORCE_COLOR`. |
 | `--timeout <seconds>` | How long one request may take, connection included. Defaults to 60 seconds, or 900 for a body read from `--file` or from a `--data @<path>`/`@-`. Also `MAPBOX_TIMEOUT`. |
 
@@ -799,6 +799,73 @@ Two details worth knowing:
   Fix: This is one page of results, so the id may be on a later one. Add
   `--start cmtoken00000000000000002b --limit 2` to search the next page.
   ```
+
+### Waiting on the server
+
+Five commands start or show work the server finishes after it answers.
+Each can wait for that work to end, and each has its own default:
+
+| Command | Default | Waits until |
+| --- | --- | --- |
+| `tilesets quote-publish` | waits | the quote is no longer `planning` |
+| `tilesets publish` | doesn't wait | the job it started has `completed` set |
+| `tilesets get-job` | doesn't wait | the job has `completed` set |
+| `datasources upload` | waits | the upload is `completed`, `failed` or `retry` |
+| `datasources upload-status` | doesn't wait | the upload is `completed`, `failed` or `retry` |
+
+`--wait` waits, `--no-wait` doesn't, and `--wait-timeout <duration>` sets
+how long to wait and implies `--wait`. A duration is seconds, like
+`--timeout` takes, or a number with `s`, `m` or `h`: `90`, `90s`, `30m`,
+`2h`. It defaults to 30m and can be at most 24h. `--no-wait` with either
+of the others is a usage error. `--no-wait` still sends the whole file of
+an upload; only the wait is skipped.
+
+The wait starts once the server has answered the command's own request,
+so an upload's transfer doesn't count against it. Between checks the CLI
+waits as long as the server asks, through `retry_after_ms` in the answer
+or else `Retry-After`, even when that is shorter than its own delays.
+Without either, it waits 5s, then 10s, 20s, 40s and 60s from then on. Each
+delay gets up to 20% more at random. One check is in flight at a time.
+When the next delay would run past the time, a last check goes out 10s
+before it ends, or at once with less left; not when the server asked for
+that delay.
+
+No answer, a 429 or a 5xx is checked again; after 5 such failures in a
+row the wait stops with the last one's error. Any other failure ends the
+wait at once. Either way the error's `next_actions` includes the command
+that waits again, and when the work was already under way (an upload
+committed, a job started), the message says so: running the command again
+would repeat it.
+
+Only the final state goes to stdout, so `-o json` prints one document
+however many checks the wait took. Progress goes to stderr in both modes:
+a line for each new state, with how long into the wait it came; the last
+one is marked `✓`, or `✗` for a failed job or upload. Under `-o text` at a
+terminal, a line below them is redrawn with how long the current state has
+lasted and when the next check goes out; it is cleared when the wait ends
+or is interrupted, and not drawn under an agent or with `--debug`. The
+final state then goes to stdout, under `-o text` as a field list. A field
+too nested for one, such as a finished job's `recipe` and `layer_stats`,
+is named in a tip instead; `-o json` prints it. A command that doesn't
+wait, or whose work had already ended, prints its one document as any
+other command does.
+
+```text
+Waiting up to 30m for job ef3cny5rutnantsp4yomb5yl4. Stopping the wait leaves it running.
+     5s  · queued
+    39s  · processing
+ 1m 22s  ✓ success
+```
+
+When the time runs out, the command exits 1 with `wait_timeout`. Only the
+wait has stopped: the server carries on. `next_actions` names the command
+that checks on the work and waits again. Interrupting a wait leaves the
+work running too.
+
+A waited-on job that ends as `failed` or `superseded` exits 1 with
+`job_failed`, and an upload that ends as `failed` or `retry` with
+`upload_failed`. After a wait, the final state is printed first. Without a
+wait, `get-job` and `upload-status` only report the state.
 
 ---
 
@@ -1263,10 +1330,17 @@ there only once it is `completed`.
 `<id>` is the datasource's id. `<upload-id>` is the upload's id, returned
 when the upload started.
 
+`--wait` follows the upload until it is `completed`, `failed` or `retry`,
+and `--wait-timeout <duration>` sets how long to, implying `--wait`.
+`--no-wait`, the default, shows the upload as it is. Waited on, an upload
+that ends as `failed` or `retry` exits with `upload_failed`. See
+[Waiting on the server](#waiting-on-the-server).
+
 #### Examples
 
 ```sh
 mapbox datasources upload-status volcanoes 3fa85f64-5717-4562-b3fc-2c963f66afa6 --username user
+mapbox datasources upload-status volcanoes 3fa85f64-5717-4562-b3fc-2c963f66afa6 --username user --wait
 ```
 
 #### Outputs
@@ -1327,8 +1401,8 @@ pieces of up to 300 MiB:
   branch. To replace the data, upload the first with
   `--operation overwrite`.
 - Each upload moves the branch to a new version once it is ingested, which
-  can be minutes after the command returns, so until the last one is in,
-  the branch holds part of the data.
+  the command waits for unless given `--no-wait`. Until the last one is
+  in, the branch holds part of the data.
 - `append` doesn't skip features already there. If a piece fails, wait
   until `upload-status` says the pieces before it are `completed`, then
   wait longer, since the failed one may still have been committed and a
@@ -1343,13 +1417,17 @@ upload id there is no looking it up. With `append`, a second upload adds
 the data twice, so its error says to check the datasource's branches with
 `get` before running again; a new version appears only once the upload is
 ingested, which can take a while for a large file. With `overwrite`,
-running again is safe. Ingestion continues after the command returns, and
-`upload-status` reports on it. If the answer already says the upload
-`failed` or needs a `retry`, the command exits with the error code
-`upload_failed`. If the file changes size while it is sent, the command
-exits with the error code `file_changed`: a file that ran out before all
-of it was sent ingested nothing; otherwise the upload was committed with
-the bytes there were at the start.
+running again is safe. If the file changes size while it is sent, the
+command exits with the error code `file_changed`: a file that ran out
+before all of it was sent ingested nothing; otherwise the upload was
+committed with the bytes there were at the start.
+
+Once the upload is committed, the command waits until the API has
+ingested it: until its status is `completed`, `failed` or `retry`. An
+upload that ends as `failed` or `retry`, whether at once or after the
+wait, exits with the error code `upload_failed`. `--no-wait` returns once
+the upload is committed, and `upload-status` reports on the ingestion.
+See [Waiting on the server](#waiting-on-the-server).
 
 The upload has 15 minutes, or longer for a file over about 110 MB: its
 size at 1 Mbit/s. The other requests have 60 seconds. `--timeout` sets
@@ -1370,9 +1448,14 @@ GPX or FlatGeobuf.
 | --- | --- |
 | `--operation <operation>` | `append`, the default, adds the data to the branch. `overwrite` replaces the branch's contents. |
 | `--branch <branch>` | The branch to write to. Defaults to `main`. |
+| `--wait` | Wait until the upload is ingested. The default. |
+| `--no-wait` | Return once the upload is committed. |
+| `--wait-timeout <duration>` | How long to wait for the ingestion: `90`, `90s`, `30m`, `2h`. Default 30m, at most 24h. The file transfer doesn't count. |
 
 `--dry-run` prints every request the upload would send without sending
-any.
+any, up to the upload itself. The status checks of the wait after it are
+not listed: there is no upload id to name them by until the upload is
+sent.
 
 #### Examples
 
@@ -1397,8 +1480,15 @@ how long the API has been committing it, and cleared when the request ends.
 Not when the command runs in the background or under an AI coding agent,
 nor in an editor's terminal it can't tell apart from one.
 
-The upload's state goes to stdout. The API's documented response, which
-`-o text` renders as a field list:
+The upload's last state goes to stdout: the ingested upload, or with
+`--no-wait` the upload's answer. Progress goes to stderr, and `-o text`
+renders the state as a field list. In the API's documented shapes:
+
+```json
+{"upload_id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","owner":"user","id":"earthquakes","branch":"main","version":"799472732836488995","status":"completed"}
+```
+
+With `--no-wait`:
 
 ```json
 {"upload_id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","owner":"user","id":"earthquakes","upload_type":"singlepart","operation":"append","branch":"main","status":"committed"}
@@ -4322,6 +4412,15 @@ no job, changes nothing and bills nothing.
 
 `<id>` is the tileset id within the account.
 
+Waits by default until the quote is ready; see
+[Waiting on the server](#waiting-on-the-server).
+
+| Parameter | Effect |
+| --- | --- |
+| `--wait` | Wait until the quote is ready. The default. |
+| `--no-wait` | Return the first answer, which may be `status: planning`. |
+| `--wait-timeout <duration>` | How long to wait: `90`, `90s`, `30m`, `2h`. Default 30m, at most 24h. |
+
 #### Examples
 
 ```sh
@@ -4352,16 +4451,16 @@ Tip: `-o json` for the response as the API sent it.
 </table>
 
 The first quote of a recipe can take a moment. Until it is ready the
-answer is `status: planning` with `retry_after_ms`; run the command again
-after that long. When the last publish already covers the working recipe,
-the answer is `status: no_work` with a `cu` of 0.
+answer is `status: planning` with `retry_after_ms`, and the command asks
+again after that long; only the ready quote goes to stdout. When the last publish already covers
+the working recipe, the answer is `status: no_work` with a `cu` of 0.
 
 ### `mapbox tilesets publish`
 
 Publish the working recipe: start a tiling job whose result `tags.latest`
-moves to. The response only acknowledges the job; follow it with
-[`list-jobs`](#mapbox-tilesets-list-jobs) or
-[`get-job`](#mapbox-tilesets-get-job).
+moves to. By default the response only acknowledges the job; follow it
+with [`list-jobs`](#mapbox-tilesets-list-jobs) or
+[`get-job`](#mapbox-tilesets-get-job), or publish with `--wait`.
 
 #### Parameters
 
@@ -4373,11 +4472,19 @@ publish goes ahead only if the quote still describes it; if the recipe or
 its sources changed since, or another job was published, the API answers
 412 and nothing is published.
 
+`--wait` follows the job until it has ended, and `--wait-timeout
+<duration>` sets how long to, implying `--wait`. A job can run for tens of
+minutes, so `--no-wait` is the default. A job that ends as `failed` or
+`superseded` exits with `job_failed`. A publish with nothing to tile
+starts no job, so there is nothing to wait for. See
+[Waiting on the server](#waiting-on-the-server).
+
 #### Examples
 
 ```sh
 mapbox tilesets publish trees --username user \
   --quote abb34492f2f757c647c0b7a1d7fe309efebd6fdde0a34154425007adc4b9c2de
+mapbox tilesets publish trees --username user --wait --wait-timeout 2h
 ```
 
 #### Outputs
@@ -4475,10 +4582,17 @@ One publish job: its stage, errors and warnings, and the recipe it ran.
 `<id>` is the tileset id within the account, and `<job-id>` the job's id,
 as `publish` or `list-jobs` reports it.
 
+`--wait` follows a running job until it has ended: how to resume a wait
+that `publish` skipped or that ran out. `--wait-timeout <duration>` sets
+how long to, implying `--wait`. `--no-wait`, the default, shows the job as
+it is. Waited on, a job that ends as `failed` or `superseded` exits with
+`job_failed`. See [Waiting on the server](#waiting-on-the-server).
+
 #### Examples
 
 ```sh
 mapbox tilesets get-job trees dpyt3ho4hxgj4r6wu6o30f5vw --username user
+mapbox tilesets get-job trees dpyt3ho4hxgj4r6wu6o30f5vw --username user --wait
 ```
 
 #### Outputs
@@ -6854,8 +6968,10 @@ faults and are not:
 | `invalid_geojson` | `datasources validate-geojson` found an invalid feature, or input it cannot read as GeoJSON. For an invalid feature, the message names its index, counted from 0. |
 | `file_too_large` | The file given to `datasources upload` is over the size it can upload, now 300 MiB. Nothing was sent. |
 | `file_changed` | The file given to `datasources upload` changed size while it was sent. If it shrank before all of it was sent, the request ended early and nothing was ingested. Otherwise the upload was committed with the bytes there were at the start, and `next_actions` names its `upload-status`. |
-| `upload_failed` | `datasources upload` committed, and the answer says the upload `failed` or needs a `retry`. The message carries the API's reason. |
-| `unexpected_response` | `datasources upload` got a 2xx answer it can't use. A body that isn't JSON or has no upload id means the upload was committed anyway, so check the datasource's branches with `get` rather than running the command again. An upload of another type than `singlepart` means nothing was ingested. |
+| `upload_failed` | An upload ended as `failed` or `retry`: `datasources upload` committed it and the API said so, or a wait on `datasources upload-status` saw it. The message carries the API's reason. |
+| `unexpected_response` | `datasources upload` got a 2xx answer it can't use. A body that isn't JSON or has no upload id means the upload was committed anyway, so check the datasource's branches with `get` rather than running the command again. An upload of another type than `singlepart` means nothing was ingested. Also a wait's status check answered with something that isn't JSON. |
+| `wait_timeout` | A wait ran out of time, set by `--wait-timeout` or 30m. The work carries on at the server; `next_actions` names the command that checks on it and waits again. See [Waiting on the server](#waiting-on-the-server). |
+| `job_failed` | `tilesets publish --wait` or `tilesets get-job --wait` saw the job end as `failed` or `superseded`. The message carries the job's errors. |
 | `binary_response` | The response was bytes and stdout is a terminal. Redirect it to a file. |
 | `missing_subcommand` | A command group was named with no operation. |
 | `cancelled` | A delete was declined at the confirmation prompt, and nothing was sent; or `workflow run` was interrupted (Ctrl-C, or on Unix SIGTERM or SIGHUP), and the steps after the current one did not run. |

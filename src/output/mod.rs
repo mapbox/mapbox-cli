@@ -389,6 +389,12 @@ pub fn on_a_terminal() -> bool {
     std::io::stdout().is_terminal() || std::io::stderr().is_terminal()
 }
 
+/// Whether a person is reading both streams at a terminal, rather than a
+/// script capturing stdout (`id=$(mapbox …)`) or a file collecting it.
+pub fn watched() -> bool {
+    std::io::stdout().is_terminal() && std::io::stderr().is_terminal()
+}
+
 /// Whether a result written to stdout may carry color. Only a terminal:
 /// `-o text > file` must leave a file with no escapes in it.
 pub fn result_in_color() -> bool {

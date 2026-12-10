@@ -4,7 +4,10 @@
 //! first thing worth knowing when more than one is installed. It is not the
 //! result, so it goes to stderr, and it is shown only where somebody is
 //! watching: a pipe, a CI log or an agent reading stderr gets nothing, the
-//! same reasoning `update_check` uses for its notice.
+//! same reasoning `update_check` uses for its notice. Nor does a run whose
+//! stdout is captured, as in `id=$(mapbox …)`, or sent to a file: its result
+//! is for a script, and a banner above nothing reads as a repeat of the next
+//! run's.
 //!
 //! `--quiet` (`-q`) or `MAPBOX_QUIET` hides it.
 //!
@@ -30,7 +33,8 @@ const RULE_WIDTH: usize = 40;
 /// usage errors and `--schema` never reach it.
 pub fn show(matches: &ArgMatches) {
     let terminal = std::io::stderr().is_terminal();
-    if enabled(terminal, matches.get_flag(ARG), matches.subcommand_name()) {
+    let watched = output::watched();
+    if enabled(watched, matches.get_flag(ARG), matches.subcommand_name()) {
         output::progress(&text(env!("CARGO_PKG_VERSION"), style::enabled(terminal)));
     }
 }
@@ -46,8 +50,9 @@ pub fn show(matches: &ArgMatches) {
 /// `FalseyValueParser` reads it.
 pub fn show_before_help(argv: &[OsString]) {
     let terminal = std::io::stderr().is_terminal();
+    let watched = output::watched();
     let quiet = quiet_in(argv, std::env::var(ENV).ok().as_deref());
-    if enabled(terminal, quiet, None) {
+    if enabled(watched, quiet, None) {
         output::progress(&text(env!("CARGO_PKG_VERSION"), style::enabled(terminal)));
     }
 }
@@ -71,8 +76,9 @@ fn quiet_in(argv: &[OsString], env: Option<&str>) -> bool {
 
 /// `completion` is excluded because its usual caller is a shell startup
 /// file, where a banner on every new shell is noise.
-fn enabled(stderr_is_terminal: bool, quiet: bool, command: Option<&str>) -> bool {
-    stderr_is_terminal && !quiet && command != Some(completion::COMMAND)
+/// `watched`: both stdout and stderr are a terminal.
+fn enabled(watched: bool, quiet: bool, command: Option<&str>) -> bool {
+    watched && !quiet && command != Some(completion::COMMAND)
 }
 
 fn text(version: &str, color: bool) -> String {

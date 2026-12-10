@@ -15,6 +15,7 @@ use crate::spec::{
     Operation, Parameter, RequestBody, VariadicBodyArray, ACCOUNT_PLACEHOLDERS, MULTIPART,
     UNESCAPED_PATH_PARAMS,
 };
+use crate::wait::{self, Check, Follow};
 
 /// The query parameter the access token travels in, and what stands in for
 /// it anywhere the URL is shown. Named once because getting this wrong
@@ -133,25 +134,46 @@ fn header_value(name: &str, value: &str) -> String {
 /// dry-run path (which reads the body instead of trusting it).
 /// `with_schema_action` reacts to a specific error code, so everything
 /// else — an HTTP status, an unreadable file — passes through untouched.
+///
+/// `refresh` swaps a login's token for a fresh one; only a wait, which can
+/// outlast the token, asks for it.
 pub fn execute(
     op: &Operation,
     matches: &ArgMatches,
     token: Option<&str>,
+    refresh: Option<&dyn Fn() -> Option<String>>,
     username: Option<&str>,
     flags: RunFlags,
     mode: Mode,
 ) -> Result<()> {
-    dispatch(op, matches, token, username, flags, mode).map_err(|err| with_schema_action(err, op))
+    let caller = Caller {
+        token,
+        refresh,
+        username,
+    };
+    dispatch(op, matches, caller, flags, mode, &wait::SystemClock)
+        .map_err(|err| with_schema_action(err, op))
+}
+
+/// Who a request is sent as.
+#[derive(Clone, Copy)]
+struct Caller<'a> {
+    token: Option<&'a str>,
+    refresh: Option<&'a dyn Fn() -> Option<String>>,
+    username: Option<&'a str>,
 }
 
 fn dispatch(
     op: &Operation,
     matches: &ArgMatches,
-    token: Option<&str>,
-    username: Option<&str>,
+    caller: Caller<'_>,
     flags: RunFlags,
     mode: Mode,
+    clock: &dyn wait::Clock,
 ) -> Result<()> {
+    let Caller {
+        token, username, ..
+    } = caller;
     let RunFlags {
         debug,
         assume_yes,
@@ -331,6 +353,7 @@ fn dispatch(
     }
 
     let response = crate::http::send(req).map_err(|e| transport_failure("Request failed", e))?;
+    let request_headers = headers;
     let status = response.status();
     // Must read headers before `bytes()` consumes the response — anything
     // not taken here is gone after. For a long time only `Content-Type`
@@ -407,6 +430,34 @@ fn dispatch(
         Some(text) => match serde_json::from_str::<serde_json::Value>(&text) {
             Ok(json) => {
                 no_place_resolved(op, &json)?;
+                let waiting = Waitable::of(op)
+                    .and_then(|kind| Some((kind, wait::requested(matches, kind.default())?)));
+                if let Some((kind, limit)) = waiting {
+                    if kind.pending_at_first(&json) {
+                        let request = StatusRequest {
+                            client: &client,
+                            method: reqwest::Method::from_bytes(method.as_bytes())?,
+                            url,
+                            query: query
+                                .into_iter()
+                                .filter(|(name, _)| name != ACCESS_TOKEN)
+                                .collect(),
+                            headers: request_headers,
+                            referer,
+                            budget: http::budget(timeout, http::Payload::Bounded),
+                            debug,
+                        };
+                        let delay = wait::server_delay(Some(&json), headers.retry_after.as_deref());
+                        let waiting = Waiting {
+                            op,
+                            matches,
+                            caller,
+                            mode,
+                            limit,
+                        };
+                        return waiting.run(kind, request, json, delay, clock);
+                    }
+                }
                 match matches.get_one::<String>(output::FILTER_ARG) {
                     Some(wanted) => output::emit_value(
                         mode,
@@ -425,6 +476,12 @@ fn dispatch(
                         Some(&op.service),
                         next_page.as_ref().map(NextPage::tip).as_deref(),
                     )?,
+                }
+                // Asked to wait on work that had already ended: how it ended
+                // decides the exit, as it would have after a wait. A publish
+                // that started no job has no end to read.
+                if let Some((kind, _)) = waiting.filter(|(kind, _)| *kind != Waitable::Publish) {
+                    kind.ended(&json, username)?;
                 }
             }
             Err(_) => output::emit_text_body(mode, &text)?,
@@ -497,6 +554,8 @@ struct ResponseHeaders {
     /// The `rel="next"` target of a `Link` header, when this response is one
     /// page of several.
     next_page: Option<String>,
+    /// How long the server asks a client to wait before asking again.
+    retry_after: Option<String>,
 }
 
 impl ResponseHeaders {
@@ -519,6 +578,7 @@ impl ResponseHeaders {
             next_page: text(reqwest::header::LINK.as_str())
                 .and_then(link::next_url)
                 .map(String::from),
+            retry_after: text(reqwest::header::RETRY_AFTER.as_str()).map(String::from),
         }
     }
 }
@@ -1742,6 +1802,284 @@ fn write_binary(body: &[u8], content_type: &str) -> Result<()> {
         .write_all(body)
         .and_then(|()| stdout.flush())
         .map_err(|e| anyhow!("Failed to write response: {}", e))
+}
+
+/// The generated commands that can wait on the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Waitable {
+    /// `tilesets quote-publish`: the same request again, until it stops
+    /// answering `planning`.
+    Quote,
+    /// `tilesets publish`: the job its answer names.
+    Publish,
+    /// `tilesets get-job`: the job it shows.
+    Job,
+    /// `datasources upload-status`: the upload it shows.
+    Upload,
+}
+
+impl Waitable {
+    pub(crate) fn of(op: &Operation) -> Option<Self> {
+        match (op.service.as_str(), op.command_path.as_slice()) {
+            ("tilesets", [name]) => match name.as_str() {
+                "quote-publish" => Some(Waitable::Quote),
+                "publish" => Some(Waitable::Publish),
+                "get-job" => Some(Waitable::Job),
+                _ => None,
+            },
+            ("datasources", [name]) if name == "upload-status" => Some(Waitable::Upload),
+            _ => None,
+        }
+    }
+
+    /// A quote has nothing to come back for until it is ready, so it waits;
+    /// a publish can run for tens of minutes, and the other two are lookups.
+    pub(crate) fn default(self) -> wait::Default {
+        match self {
+            Waitable::Quote => wait::Default::Wait,
+            _ => wait::Default::NoWait,
+        }
+    }
+
+    /// Whether the command's own answer leaves something to wait for.
+    fn pending_at_first(self, answer: &serde_json::Value) -> bool {
+        match self {
+            // A `200` with `jobId: null` had nothing to tile.
+            Waitable::Publish => answer["jobId"].is_string(),
+            _ => !self.done(answer),
+        }
+    }
+
+    /// Whether a state the wait polled is the last one.
+    fn done(self, state: &serde_json::Value) -> bool {
+        match self {
+            Waitable::Quote => state["status"] != "planning",
+            Waitable::Publish | Waitable::Job => wait::job_done(state),
+            Waitable::Upload => wait::upload_done(state),
+        }
+    }
+
+    fn summary(self) -> fn(&serde_json::Value) -> Option<String> {
+        match self {
+            Waitable::Quote | Waitable::Upload => {
+                |state| state["status"].as_str().map(String::from)
+            }
+            Waitable::Publish | Waitable::Job => |state| state["stage"].as_str().map(String::from),
+        }
+    }
+
+    fn failed(self) -> fn(&serde_json::Value) -> bool {
+        match self {
+            Waitable::Quote => |_| false,
+            Waitable::Publish | Waitable::Job => |state| wait::job_failure(state).is_some(),
+            Waitable::Upload => {
+                |state| crate::datasources_upload::failure(state, None, None).is_some()
+            }
+        }
+    }
+
+    /// The error a finished job or upload exits with, if it did not succeed.
+    fn ended(self, state: &serde_json::Value, username: Option<&str>) -> Result<()> {
+        let failure = match self {
+            Waitable::Quote => None,
+            Waitable::Publish | Waitable::Job => wait::job_failure(state),
+            Waitable::Upload => crate::datasources_upload::failure(state, None, username),
+        };
+        failure.map_or(Ok(()), Err)
+    }
+}
+
+/// A generated command that is waiting on the server.
+struct Waiting<'a> {
+    op: &'a Operation,
+    matches: &'a ArgMatches,
+    caller: Caller<'a>,
+    mode: Mode,
+    limit: Duration,
+}
+
+impl Waiting<'_> {
+    /// `request` is the one the command sent, which a quote, a job and an
+    /// upload are checked by again; a publish is checked by its job.
+    fn run(
+        &self,
+        kind: Waitable,
+        mut request: StatusRequest<'_>,
+        first: serde_json::Value,
+        delay: Option<Duration>,
+        clock: &dyn wait::Clock,
+    ) -> Result<()> {
+        let op = self.op;
+        let args = remedy::path_arguments(op, &op.path_template, self.matches)
+            .map(|words| words.join(" "));
+        let account = remedy::account_flag(op, self.caller.username);
+        // `more` is positional, so it goes before the flags.
+        let command = |name: &str, more: &str, wait: &str| {
+            args.as_ref()
+                .map(|args| format!("mapbox {} {name} {args}{more}{account}{wait}", op.service))
+        };
+        let id = |field: &str| first[field].as_str().unwrap_or_default().to_string();
+        let (what, resume) = match kind {
+            Waitable::Quote => (
+                format!("the quote for {}", args.as_deref().unwrap_or("the tileset")),
+                command("quote-publish", "", ""),
+            ),
+            Waitable::Publish => {
+                let job = id("jobId");
+                let Some(publish) = request.url.strip_suffix("/publish") else {
+                    return Err(anyhow!("`{}` is not a publish URL", request.url));
+                };
+                request.url = format!("{publish}/jobs/{}", path_segment("job_id", &job)?);
+                request.method = reqwest::Method::GET;
+                // `If-Match` belonged to the publish.
+                request.headers.clear();
+                let resume = command("get-job", &format!(" {}", shell_value(&job)), " --wait");
+                (format!("job {job}"), resume)
+            }
+            Waitable::Job => (
+                format!("job {}", id("id")),
+                command("get-job", "", " --wait"),
+            ),
+            Waitable::Upload => (
+                format!("upload {}", id("upload_id")),
+                command("upload-status", "", " --wait"),
+            ),
+        };
+
+        // Only a publish is repeated by running it again; the rest only look.
+        let already = (kind == Waitable::Publish).then(|| format!("{what} was already started"));
+        let follow = Follow {
+            mode: self.mode,
+            service: &op.service,
+            limit: self.limit,
+            what,
+            resume,
+            already,
+            summary: kind.summary(),
+            failed: kind.failed(),
+            debug: request.debug,
+        };
+        let Caller {
+            token,
+            refresh,
+            username,
+        } = self.caller;
+        let mut token = token.map(String::from);
+        let state = follow.run(clock, &first, delay, |remaining| {
+            // A refresh can take a request of its own. Its time comes off
+            // what is left, though the deadline can't cut it short.
+            let refreshing = std::time::Instant::now();
+            if let Some(fresh) = refresh.and_then(|refresh| refresh()) {
+                token = Some(fresh);
+            }
+            let remaining = remaining.saturating_sub(refreshing.elapsed());
+            let remedy =
+                |status, text: &str| remedy::for_http(status, op, self.matches, username, text);
+            match request.check(token.as_deref(), remaining, &remedy) {
+                Ok(reply) if kind.done(&reply.body) => Check::Done(reply.body),
+                Ok(reply) => Check::Pending {
+                    delay: wait::server_delay(Some(&reply.body), reply.retry_after.as_deref()),
+                    state: reply.body,
+                },
+                Err(check) => check,
+            }
+        })?;
+        kind.ended(&state, username)
+    }
+}
+
+/// One of a wait's status checks: a request with no body. The token is added
+/// per check, since a login's may be refreshed between them.
+pub(crate) struct StatusRequest<'a> {
+    pub client: &'a reqwest::blocking::Client,
+    pub method: reqwest::Method,
+    pub url: String,
+    pub query: Vec<(String, String)>,
+    pub headers: Vec<(String, String)>,
+    pub referer: Option<&'static str>,
+    /// Per request; a check also ends at the wait's deadline.
+    pub budget: Duration,
+    pub debug: bool,
+}
+
+pub(crate) struct StatusReply {
+    pub body: serde_json::Value,
+    pub retry_after: Option<String>,
+}
+
+impl StatusRequest<'_> {
+    /// The answer as JSON, or how the check failed: no answer, a `429` or a
+    /// `5xx` are worth another check, and any other failure ends the wait.
+    pub(crate) fn check(
+        &self,
+        token: Option<&str>,
+        remaining: Duration,
+        remedy: &dyn Fn(u16, &str) -> Remedy,
+    ) -> std::result::Result<StatusReply, Check> {
+        let query: Vec<(String, String)> = token
+            .map(|token| (ACCESS_TOKEN.to_string(), token.to_string()))
+            .into_iter()
+            .chain(self.query.iter().cloned())
+            .collect();
+        if self.debug {
+            eprintln!(
+                "[debug] {} {}",
+                self.method,
+                redacted_url(&self.url, &query)
+            );
+        }
+        let mut request = self
+            .client
+            .request(self.method.clone(), &self.url)
+            .query(&query)
+            .timeout(self.budget.min(remaining));
+        if let Some(referer) = self.referer {
+            request = request.header(reqwest::header::REFERER, referer);
+        }
+        for (name, value) in &self.headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let retryable = |error: CliError, retry_after: Option<&str>| Check::Retryable {
+            error: error.into(),
+            delay: wait::server_delay(None, retry_after),
+        };
+
+        let response = http::send(request)
+            .map_err(|err| retryable(transport_failure("Status check failed", err), None))?;
+        let status = response.status().as_u16();
+        let headers = ResponseHeaders::read(response.headers());
+        let text = response
+            .text()
+            .map_err(|err| retryable(transport_failure("Failed to read the status", err), None))?;
+
+        if !(200..300).contains(&status) {
+            let error = CliError::http(status, &text)
+                .with_request_id(headers.request_id)
+                .with_remedy(remedy(status, &text));
+            return Err(if status == 429 || status >= 500 {
+                retryable(error, headers.retry_after.as_deref())
+            } else {
+                Check::Fatal(error.into())
+            });
+        }
+        match serde_json::from_str(&text) {
+            Ok(body) => Ok(StatusReply {
+                body,
+                retry_after: headers.retry_after,
+            }),
+            Err(_) => Err(Check::Fatal(
+                CliError::new(
+                    "unexpected_response",
+                    format!(
+                        "A status check got an answer that isn't JSON: {}",
+                        text.trim()
+                    ),
+                )
+                .with_request_id(headers.request_id)
+                .into(),
+            )),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3176,6 +3514,7 @@ paths:
             matches,
             Some("tk.x"),
             None,
+            None,
             flags,
             crate::output::Mode::Text,
         )
@@ -3195,6 +3534,466 @@ paths:
             head.lines()
                 .any(|line| line.eq_ignore_ascii_case("if-match: \"q\"")),
             "no If-Match header in:\n{head}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    use super::{dispatch, Caller, RunFlags};
+    use crate::output::{CliError, Mode};
+    use crate::wait::tests::FakeClock;
+
+    /// A status line, a body, and a `Retry-After` header if any.
+    type Reply = (&'static str, String, Option<&'static str>);
+
+    fn reply(status: &'static str, body: &str) -> Reply {
+        (status, body.to_string(), None)
+    }
+
+    /// Answers each request with the next reply, and returns the request
+    /// lines it was sent.
+    fn serve(replies: Vec<Reply>) -> (JoinHandle<Vec<String>>, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let addr = listener.local_addr().expect("the bound address");
+        let server = std::thread::spawn(move || {
+            let mut seen = vec![];
+            for (status, body, retry_after) in replies {
+                let (stream, _) = listener.accept().expect("a connection");
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("the request line");
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).expect("a header line");
+                    if header == "\r\n" || header.is_empty() {
+                        break;
+                    }
+                }
+                let retry_after = retry_after
+                    .map(|value| format!("Retry-After: {value}\r\n"))
+                    .unwrap_or_default();
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{retry_after}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = reader.into_inner().write_all(response.as_bytes());
+                seen.push(line.trim_end().to_string());
+            }
+            seen
+        });
+        (server, format!("http://{addr}"))
+    }
+
+    /// Runs `mapbox <service> <args>` against `base_url` on `clock`.
+    fn run(service: &str, args: &[&str], base_url: &str, clock: &FakeClock) -> anyhow::Result<()> {
+        run_as(service, args, base_url, clock, None)
+    }
+
+    /// [`run`], with a login's `refresh`.
+    fn run_as(
+        service: &str,
+        args: &[&str],
+        base_url: &str,
+        clock: &FakeClock,
+        refresh: Option<&dyn Fn() -> Option<String>>,
+    ) -> anyhow::Result<()> {
+        let mut svc = crate::spec::effective_services()
+            .expect("the bundled specs parse")
+            .into_iter()
+            .find(|svc| svc.name == service)
+            .expect("the service");
+        for op in &mut svc.operations {
+            op.base_url = base_url.to_string();
+        }
+        let root = crate::build_app(std::slice::from_ref(&svc))
+            .try_get_matches_from(["mapbox", service].iter().chain(args))
+            .expect("the arguments parse");
+        let (_, service_matches) = root.subcommand().expect("the service");
+        let (name, matches) = service_matches.subcommand().expect("the operation");
+        let op = svc
+            .operations
+            .iter()
+            .find(|op| op.command_path == [name])
+            .expect("the operation");
+        let caller = Caller {
+            token: Some("tk.x"),
+            refresh,
+            username: Some("user"),
+        };
+        let flags = RunFlags {
+            debug: false,
+            assume_yes: true,
+            dry_run: false,
+            timeout: None,
+            referer: None,
+        };
+        dispatch(
+            op,
+            matches,
+            caller,
+            flags,
+            Mode::Json { pretty: false },
+            clock,
+        )
+    }
+
+    fn cli_error(err: anyhow::Error) -> CliError {
+        err.downcast::<CliError>().expect("a CliError")
+    }
+
+    fn job(stage: &str, completed: bool) -> String {
+        let completed = if completed { "1700000000000" } else { "null" };
+        format!(
+            r#"{{"id":"job1","stage":"{stage}","tilesetId":"user.trees","errors":[],"completed":{completed},"created":1}}"#
+        )
+    }
+
+    const PUBLISHED: &str = r#"{"message":"Processing user.trees","jobId":"job1"}"#;
+
+    #[test]
+    fn publish_with_wait_follows_its_job_until_it_completes() {
+        let (server, base_url) = serve(vec![
+            reply("202 Accepted", PUBLISHED),
+            reply("200 OK", &job("processing", false)),
+            reply("200 OK", &job("success", true)),
+        ]);
+        let clock = FakeClock::new(0.0);
+        run(
+            "tilesets",
+            &["publish", "trees", "--wait"],
+            &base_url,
+            &clock,
+        )
+        .expect("the job succeeds");
+
+        let seen = server.join().expect("the server thread");
+        assert!(
+            seen[0].starts_with("POST /tilesets/v2/user.trees/publish?"),
+            "{}",
+            seen[0]
+        );
+        for line in &seen[1..] {
+            assert!(
+                line.starts_with("GET /tilesets/v2/user.trees/jobs/job1?"),
+                "{line}"
+            );
+            assert!(line.contains("access_token=tk.x"), "{line}");
+        }
+        assert_eq!(clock.elapsed(), Duration::from_secs(5 + 10));
+    }
+
+    #[test]
+    fn each_check_is_sent_with_the_login_token_asked_for_again() {
+        let (server, base_url) = serve(vec![
+            reply("202 Accepted", PUBLISHED),
+            reply("200 OK", &job("processing", false)),
+            reply("200 OK", &job("success", true)),
+        ]);
+        let asked = std::cell::Cell::new(0);
+        let refresh = || {
+            asked.set(asked.get() + 1);
+            Some(format!("tk.fresh{}", asked.get()))
+        };
+        let clock = FakeClock::new(0.0);
+        run_as(
+            "tilesets",
+            &["publish", "trees", "--wait"],
+            &base_url,
+            &clock,
+            Some(&refresh),
+        )
+        .expect("the job succeeds");
+
+        let seen = server.join().expect("the server thread");
+        assert!(seen[0].contains("access_token=tk.x"), "{}", seen[0]);
+        assert!(seen[1].contains("access_token=tk.fresh1"), "{}", seen[1]);
+        assert!(seen[2].contains("access_token=tk.fresh2"), "{}", seen[2]);
+    }
+
+    #[test]
+    fn a_failed_check_on_a_started_job_says_not_to_publish_again() {
+        let (_server, base_url) = serve(vec![
+            reply("202 Accepted", PUBLISHED),
+            reply(
+                "401 Unauthorized",
+                r#"{"message":"Not Authorized - Invalid Token"}"#,
+            ),
+        ]);
+        let clock = FakeClock::new(0.0);
+        let err = run(
+            "tilesets",
+            &["publish", "trees", "--wait"],
+            &base_url,
+            &clock,
+        )
+        .expect_err("the check is refused");
+        let cli = cli_error(err);
+        assert_eq!(cli.status, Some(401));
+        assert_eq!(
+            cli.message,
+            "Not Authorized - Invalid Token. Only the wait failed: job job1 was already \
+             started, so running the command again would repeat it."
+        );
+        assert_eq!(
+            cli.next_actions.last().map(String::as_str),
+            Some("mapbox tilesets get-job trees job1 --username user --wait")
+        );
+    }
+
+    #[test]
+    fn publish_returns_its_job_id_without_waiting_by_default() {
+        let (server, base_url) = serve(vec![reply("202 Accepted", PUBLISHED)]);
+        let clock = FakeClock::new(0.0);
+        run("tilesets", &["publish", "trees"], &base_url, &clock).expect("the publish");
+        assert_eq!(server.join().expect("the server thread").len(), 1);
+        assert_eq!(clock.elapsed(), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_publish_with_nothing_to_tile_has_no_job_to_wait_for() {
+        let (server, base_url) = serve(vec![reply(
+            "200 OK",
+            r#"{"message":"Nothing to publish","jobId":null,"version":"v1"}"#,
+        )]);
+        let clock = FakeClock::new(0.0);
+        run(
+            "tilesets",
+            &["publish", "trees", "--wait"],
+            &base_url,
+            &clock,
+        )
+        .expect("no job");
+        assert_eq!(server.join().expect("the server thread").len(), 1);
+    }
+
+    #[test]
+    fn a_wait_that_runs_out_names_the_command_that_resumes_it() {
+        let (server, base_url) = serve(vec![
+            reply("200 OK", &job("queued", false)),
+            reply("200 OK", &job("processing", false)),
+            reply("200 OK", &job("processing", false)),
+            reply("200 OK", &job("processing", false)),
+        ]);
+        let clock = FakeClock::new(0.0);
+        let err = run(
+            "tilesets",
+            &["get-job", "trees", "job1", "--wait-timeout", "30"],
+            &base_url,
+            &clock,
+        )
+        .expect_err("the job outlasts the wait");
+
+        let cli = cli_error(err);
+        assert_eq!(cli.code, crate::wait::TIMED_OUT);
+        assert!(cli.message.contains("after 30s"), "{}", cli.message);
+        assert!(cli.message.contains("`processing`"), "{}", cli.message);
+        assert_eq!(
+            cli.next_actions,
+            ["mapbox tilesets get-job trees job1 --username user --wait"]
+        );
+        // Checks at 5s and 15s; the next would start at 35s, so the last
+        // goes out at 20s, with 10s left to be answered.
+        assert_eq!(server.join().expect("the server thread").len(), 4);
+        assert_eq!(clock.elapsed(), Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_failed_job_exits_with_its_errors() {
+        let failed =
+            r#"{"id":"job1","stage":"failed","errors":["Bad recipe"],"completed":1,"created":1}"#;
+        let (_server, base_url) = serve(vec![
+            reply("200 OK", &job("processing", false)),
+            reply("200 OK", failed),
+        ]);
+        let clock = FakeClock::new(0.0);
+        let err = run(
+            "tilesets",
+            &["get-job", "trees", "job1", "--wait"],
+            &base_url,
+            &clock,
+        )
+        .expect_err("the job failed");
+        let cli = cli_error(err);
+        assert_eq!(cli.code, crate::wait::JOB_FAILED);
+        assert_eq!(cli.message, "Job job1 ended as `failed`: Bad recipe");
+    }
+
+    #[test]
+    fn a_job_that_already_failed_fails_the_wait_without_a_check() {
+        let failed = r#"{"id":"job1","stage":"failed","errors":[],"completed":1,"created":1}"#;
+        let (server, base_url) = serve(vec![reply("200 OK", failed)]);
+        let clock = FakeClock::new(0.0);
+        let err = run(
+            "tilesets",
+            &["get-job", "trees", "job1", "--wait"],
+            &base_url,
+            &clock,
+        )
+        .expect_err("the job failed");
+        assert_eq!(cli_error(err).code, crate::wait::JOB_FAILED);
+        assert_eq!(server.join().expect("the server thread").len(), 1);
+
+        // Without `--wait` it is only a lookup, and succeeds.
+        let (_server, base_url) = serve(vec![reply("200 OK", failed)]);
+        run("tilesets", &["get-job", "trees", "job1"], &base_url, &clock).expect("a lookup");
+    }
+
+    #[test]
+    fn a_server_error_is_checked_again_after_the_delay_it_asks_for() {
+        let (_server, base_url) = serve(vec![
+            reply("200 OK", &job("processing", false)),
+            (
+                "503 Service Unavailable",
+                r#"{"message":"Try later"}"#.to_string(),
+                Some("2"),
+            ),
+            reply("200 OK", &job("success", true)),
+        ]);
+        let clock = FakeClock::new(0.0);
+        run(
+            "tilesets",
+            &["get-job", "trees", "job1", "--wait"],
+            &base_url,
+            &clock,
+        )
+        .expect("the job succeeds");
+        assert_eq!(
+            *clock.slept.borrow(),
+            [Duration::from_secs(5), Duration::from_secs(2)]
+        );
+    }
+
+    #[test]
+    fn a_client_error_while_waiting_ends_the_wait() {
+        let (server, base_url) = serve(vec![
+            reply("200 OK", &job("processing", false)),
+            reply("404 Not Found", r#"{"message":"Job not found"}"#),
+        ]);
+        let clock = FakeClock::new(0.0);
+        let err = run(
+            "tilesets",
+            &["get-job", "trees", "job1", "--wait"],
+            &base_url,
+            &clock,
+        )
+        .expect_err("the job is gone");
+        let cli = cli_error(err);
+        assert_eq!(cli.status, Some(404));
+        assert_eq!(cli.message, "Job not found");
+        assert_eq!(server.join().expect("the server thread").len(), 2);
+    }
+
+    #[test]
+    fn a_quote_waits_by_default_for_as_long_as_the_server_asks() {
+        let (server, base_url) = serve(vec![
+            (
+                "202 Accepted",
+                r#"{"status":"planning","retry_after_ms":1500}"#.to_string(),
+                Some("30"),
+            ),
+            reply("200 OK", r#"{"status":"ready","cu":1.5,"id":"abc"}"#),
+        ]);
+        let clock = FakeClock::new(0.0);
+        run("tilesets", &["quote-publish", "trees"], &base_url, &clock).expect("the quote");
+
+        let seen = server.join().expect("the server thread");
+        assert_eq!(seen.len(), 2);
+        assert!(seen
+            .iter()
+            .all(|line| line.starts_with("POST /tilesets/v2/user.trees/quote?")));
+        // The body's delay, over the header's, and under the client's 5s.
+        assert_eq!(*clock.slept.borrow(), [Duration::from_millis(1500)]);
+    }
+
+    #[test]
+    fn a_quote_with_no_wait_returns_the_planning_answer() {
+        let (server, base_url) = serve(vec![reply(
+            "202 Accepted",
+            r#"{"status":"planning","retry_after_ms":1500}"#,
+        )]);
+        let clock = FakeClock::new(0.0);
+        run(
+            "tilesets",
+            &["quote-publish", "trees", "--no-wait"],
+            &base_url,
+            &clock,
+        )
+        .expect("the planning answer");
+        assert_eq!(server.join().expect("the server thread").len(), 1);
+    }
+
+    fn upload(status: &str) -> String {
+        format!(
+            r#"{{"upload_id":"up1","owner":"user","id":"earthquakes","status":"{status}","error":"Not GeoJSON"}}"#
+        )
+    }
+
+    #[test]
+    fn upload_status_with_wait_ends_at_each_settled_status() {
+        for (end, failed) in [("completed", false), ("failed", true), ("retry", true)] {
+            let (server, base_url) = serve(vec![
+                reply("200 OK", &upload("committed")),
+                reply("200 OK", &upload(end)),
+            ]);
+            let clock = FakeClock::new(0.0);
+            let result = run(
+                "datasources",
+                &["upload-status", "earthquakes", "up1", "--wait"],
+                &base_url,
+                &clock,
+            );
+            let seen = server.join().expect("the server thread");
+            assert!(seen[1].starts_with("GET /db/v1/datasources/user/earthquakes/uploads/up1?"));
+            match result {
+                Ok(()) => assert!(!failed, "{end} should fail"),
+                Err(err) => {
+                    assert!(failed, "{end} should succeed");
+                    let cli = cli_error(err);
+                    assert_eq!(cli.code, "upload_failed");
+                    assert_eq!(
+                        cli.message,
+                        format!("Upload up1 ended as `{end}`: Not GeoJSON")
+                    );
+                    assert_eq!(
+                        cli.next_actions,
+                        ["mapbox datasources upload-status earthquakes up1 --username user"]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn upload_status_wait_runs_out_with_the_command_that_resumes_it() {
+        let (_server, base_url) = serve(vec![
+            reply("200 OK", &upload("committed")),
+            reply("200 OK", &upload("committed")),
+        ]);
+        let clock = FakeClock::new(0.0);
+        let err = run(
+            "datasources",
+            &[
+                "upload-status",
+                "earthquakes",
+                "up1",
+                "--wait-timeout",
+                "10s",
+            ],
+            &base_url,
+            &clock,
+        )
+        .expect_err("the upload outlasts the wait");
+        let cli = cli_error(err);
+        assert_eq!(cli.code, crate::wait::TIMED_OUT);
+        assert_eq!(
+            cli.next_actions,
+            ["mapbox datasources upload-status earthquakes up1 --username user --wait"]
         );
     }
 }

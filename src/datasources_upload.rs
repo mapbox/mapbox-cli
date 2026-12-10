@@ -30,6 +30,7 @@ use crate::http::{self, Payload};
 use crate::output::{self, style, CliError, Mode};
 use crate::remedy::{self, Remedy};
 use crate::spec::{Operation, ServiceSpec};
+use crate::wait::{self, Check, Follow};
 
 pub const SERVICE: &str = "datasources";
 pub const COMMAND: &str = "upload";
@@ -80,6 +81,7 @@ struct Steps<'a> {
     get: &'a Operation,
     create: &'a Operation,
     start: &'a Operation,
+    status: &'a Operation,
 }
 
 impl<'a> Steps<'a> {
@@ -96,6 +98,7 @@ impl<'a> Steps<'a> {
             get: find("get")?,
             create: find("create")?,
             start: find("upload-init")?,
+            status: find("upload-status")?,
         })
     }
 
@@ -123,8 +126,9 @@ pub fn command(svc: &ServiceSpec) -> Option<Command> {
             format!(
                 "Upload a file to a datasource, creating the datasource if it doesn't exist.\n\n\
                  The file is sent in one request, which commits the upload. Files up to \
-                 {MAX_FILE_SIZE_MIB} MiB are accepted. Ingestion continues after the command \
-                 returns; `mapbox datasources upload-status` reports on it.\n\n\
+                 {MAX_FILE_SIZE_MIB} MiB are accepted. The command then waits until the API has \
+                 ingested it; with `--no-wait` it returns at once, and \
+                 `mapbox datasources upload-status` reports on the ingestion.\n\n\
                  The format is read from the file itself: GeoJSON or line-delimited GeoJSON, \
                  gzip-compressed or not, or another common geospatial format such as KML, GPX \
                  or FlatGeobuf."
@@ -138,7 +142,8 @@ pub fn command(svc: &ServiceSpec) -> Option<Command> {
                 .value_parser(value_parser!(PathBuf))
                 .help(format!("The file to upload, up to {MAX_FILE_SIZE_MIB} MiB")),
         )
-        .arg(executor::dry_run_arg(DRY_RUN_HELP));
+        .arg(executor::dry_run_arg(DRY_RUN_HELP))
+        .args(wait::args(wait::Default::Wait));
 
     for param in steps.flag_params() {
         cmd = cmd.arg(crate::param_flag(param, false));
@@ -162,10 +167,11 @@ fn upload_budget(asked: Option<Duration>, file_size: u64) -> Duration {
 /// request: `auth::load_fresh_credentials` swaps it for a new one when it has
 /// under five minutes left, and a slow upload can start well after the
 /// command did. A token from `--token` or the environment can't be refreshed
-/// and has no `refresh`.
+/// and has no `refresh`. `username` is the account it is sent for.
 pub struct Token<'a> {
     pub token: Option<String>,
     pub refresh: Option<&'a dyn Fn() -> Option<String>>,
+    pub username: Option<&'a str>,
 }
 
 impl Token<'_> {
@@ -193,10 +199,11 @@ pub fn run(
     matches: &ArgMatches,
     mut token: Token<'_>,
     auth_fix: &dyn Fn(anyhow::Error) -> anyhow::Error,
-    username: Option<&str>,
     flags: RunFlags,
     mode: Mode,
+    clock: &dyn wait::Clock,
 ) -> Result<()> {
+    let username = token.username;
     let redirected = http::url_override(BASE_URL_ENV).map(|base| pointed_at(svc, &base));
     let svc = redirected.as_ref().unwrap_or(svc);
     let steps = Steps::of(svc).expect("`upload` is only a command when the spec has every step");
@@ -341,28 +348,12 @@ pub fn run(
         err.body = Some(state);
         return Err(accepted_unreadable(err.into(), id));
     };
+    let upload_id = upload_id.as_str();
     let upload = format!("Upload {upload_id}");
-    let status_action = Some(format!("mapbox {SERVICE} upload-status {id} {upload_id}"));
+    let status_action = status_command(id, upload_id, username);
 
-    if let Some(status @ ("failed" | "retry")) = state["status"].as_str() {
-        let why = match &state["error"] {
-            Value::String(text) => text.clone(),
-            Value::Null => "the API gave no reason".to_string(),
-            other => other.to_string(),
-        };
-        let fix = if status == "retry" {
-            "Nothing was ingested. The API calls this error transient: running the command again \
-             starts a new upload."
-        } else {
-            "Nothing was ingested. The API calls this error unrecoverable, so uploading the same \
-             file again would fail the same way."
-        };
-        return Err(CliError::new(
-            "upload_failed",
-            format!("{upload} ended as `{status}`: {why}"),
-        )
-        .with_remedy(Remedy::default().with_fix(fix).with_action(status_action))
-        .into());
+    if let Some(err) = failure(&state, Some(id), username) {
+        return Err(err);
     }
 
     // The request sent the bytes there were at the start. A file still being
@@ -389,7 +380,112 @@ pub fn run(
         .into());
     }
 
-    output::emit_value(mode, &state, None, Some(SERVICE), None)
+    let limit = wait::requested(matches, wait::Default::Wait);
+    let (Some(limit), Some(_)) = (limit, status_action.as_ref()) else {
+        return output::emit_value(mode, &state, None, Some(SERVICE), None);
+    };
+    if wait::upload_done(&state) {
+        return output::emit_value(mode, &state, None, Some(SERVICE), None);
+    }
+
+    let request = executor::StatusRequest {
+        client: &client,
+        method: reqwest::Method::GET,
+        url: executor::operation_url(
+            steps.status,
+            username,
+            &[(ID_ARG, id), ("uploadId", upload_id)],
+        )?,
+        query: extra,
+        headers: vec![],
+        referer: flags.referer,
+        budget: http::budget(flags.timeout, Payload::Bounded),
+        debug: flags.debug,
+    };
+    let follow = Follow {
+        mode,
+        service: SERVICE,
+        limit,
+        what: format!("upload {upload_id}"),
+        resume: status_action.map(|action| format!("{action} --wait")),
+        already: Some(format!("upload {upload_id} was already committed")),
+        summary: |state| state["status"].as_str().map(String::from),
+        failed: |state| failure(state, None, None).is_some(),
+        debug: flags.debug,
+    };
+    let delay = wait::server_delay(Some(&state), None);
+    let state = follow.run(clock, &state, delay, |remaining| {
+        let remedy =
+            |status, text: &str| remedy::for_http(status, steps.status, matches, username, text);
+        // A refresh can take a request of its own. Its time comes off what is
+        // left, though the deadline can't cut it short.
+        let refreshing = Instant::now();
+        let current = token.current().map(String::from);
+        let remaining = remaining.saturating_sub(refreshing.elapsed());
+        match request.check(current.as_deref(), remaining, &remedy) {
+            Ok(reply) if wait::upload_done(&reply.body) => Check::Done(reply.body),
+            Ok(reply) => Check::Pending {
+                delay: wait::server_delay(Some(&reply.body), reply.retry_after.as_deref()),
+                state: reply.body,
+            },
+            Err(Check::Fatal(err)) => Check::Fatal(auth_fix(err)),
+            Err(check) => check,
+        }
+    })?;
+    failure(&state, Some(id), username).map_or(Ok(()), Err)
+}
+
+/// `username` is spelled out because it may have been typed rather than
+/// stored; without it the command would check another account's upload.
+fn status_command(id: &str, upload_id: &str, username: Option<&str>) -> Option<String> {
+    (!upload_id.is_empty()).then(|| {
+        let account = username
+            .map(|username| format!(" --username {}", remedy::shell_quoted(username)))
+            .unwrap_or_default();
+        format!(
+            "mapbox {SERVICE} upload-status {} {}{account}",
+            remedy::shell_quoted(id),
+            remedy::shell_quoted(upload_id)
+        )
+    })
+}
+
+/// The error an upload the API reports as `failed` or `retry` exits with.
+/// Shared with `upload-status --wait`. `id` is the datasource's, when the
+/// state may not carry it.
+pub fn failure(state: &Value, id: Option<&str>, username: Option<&str>) -> Option<anyhow::Error> {
+    let status @ ("failed" | "retry") = state["status"].as_str()? else {
+        return None;
+    };
+    let upload_id = state["upload_id"].as_str().unwrap_or_default();
+    let upload = if upload_id.is_empty() {
+        "The upload".to_string()
+    } else {
+        format!("Upload {upload_id}")
+    };
+    let why = match &state["error"] {
+        Value::String(text) => text.clone(),
+        Value::Null => "the API gave no reason".to_string(),
+        other => other.to_string(),
+    };
+    let fix = if status == "retry" {
+        "Nothing was ingested. The API calls this error transient: running `mapbox datasources \
+         upload` again starts a new upload."
+    } else {
+        "Nothing was ingested. The API calls this error unrecoverable, so uploading the same \
+         file again would fail the same way."
+    };
+    let action = id
+        .or(state["id"].as_str())
+        .and_then(|id| status_command(id, upload_id, username));
+    Some(
+        CliError::new(
+            "upload_failed",
+            format!("{upload} ended as `{status}`: {why}"),
+        )
+        .with_remedy(Remedy::default().with_fix(fix).with_action(action))
+        .into(),
+    )
 }
 
 /// The upload request's failure, with what it means for the data.
@@ -623,14 +719,14 @@ fn draw_meter(sent: &AtomicU64, total: u64, stop: &AtomicBool) {
 }
 
 #[cfg(unix)]
-fn in_foreground() -> bool {
+pub(crate) fn in_foreground() -> bool {
     style::terminal_foreground()
 }
 
 /// A Windows console has no portable way to tell its foreground, so a job
 /// started with `start /b` draws over the prompt.
 #[cfg(not(unix))]
-fn in_foreground() -> bool {
+pub(crate) fn in_foreground() -> bool {
     true
 }
 
@@ -1047,6 +1143,7 @@ mod tests {
         Token {
             token: Some("pk.test".to_string()),
             refresh: None,
+            username: Some("user"),
         }
     }
 
@@ -1074,6 +1171,10 @@ mod tests {
             path.to_str().expect("a UTF-8 path"),
         ];
         argv.extend_from_slice(extra);
+        // Only the tests about waiting wait; the rest end at the upload.
+        if !extra.iter().any(|arg| arg.starts_with("--wait")) {
+            argv.push("--no-wait");
+        }
         let matches = command(svc)
             .expect("the spec has every step")
             .get_matches_from(argv);
@@ -1089,9 +1190,9 @@ mod tests {
             &matches,
             token,
             auth_fix,
-            Some("user"),
             flags,
             Mode::Json { pretty: false },
+            &crate::wait::tests::FakeClock::new(0.0),
         )
     }
 
@@ -1388,9 +1489,9 @@ mod tests {
         assert!(cli
             .fix
             .expect("a fix")
-            .contains("running the command again starts a new upload"));
+            .contains("running `mapbox datasources upload` again starts a new upload"));
         assert!(cli.next_actions.contains(&format!(
-            "mapbox datasources upload-status earthquakes {UPLOAD_ID}"
+            "mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user"
         )));
         server.join().expect("the server thread");
         let _ = std::fs::remove_file(path);
@@ -1452,10 +1553,100 @@ mod tests {
             .expect("a fix")
             .contains("committed with the first 10 bytes"));
         assert!(cli.next_actions.contains(&format!(
-            "mapbox datasources upload-status earthquakes {UPLOAD_ID}"
+            "mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user"
         )));
         let seen = server.join().expect("the server thread");
         assert_eq!(seen[1].body.len(), 10);
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn upload_state(status: &str) -> (&'static str, String) {
+        (
+            "200 OK",
+            format!(r#"{{"upload_id":"{UPLOAD_ID}","id":"earthquakes","status":"{status}"}}"#),
+        )
+    }
+
+    #[test]
+    fn the_upload_waits_until_the_upload_is_ingested() {
+        let (server, base_url) = serve(vec![
+            ok(),
+            uploaded(),
+            upload_state("committed"),
+            upload_state("completed"),
+        ]);
+        let path = file_of(10);
+        upload(&pointed_at(&base_url), &path, &["--wait"]).expect("the upload is ingested");
+
+        let seen = server.join().expect("the server thread");
+        assert_eq!(seen.len(), 4);
+        for check in &seen[2..] {
+            assert!(
+                check.line.starts_with(&format!(
+                    "GET {DATASOURCE}/uploads/{UPLOAD_ID}?access_token=pk.test"
+                )),
+                "{}",
+                check.line
+            );
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn an_ingestion_that_fails_while_waited_on_exits_with_upload_failed() {
+        let (_server, base_url) = serve(vec![ok(), uploaded(), upload_state("failed")]);
+        let path = file_of(10);
+        let err = upload(&pointed_at(&base_url), &path, &["--wait"]).expect_err("it failed");
+        let cli = cli_error(err);
+        assert_eq!(cli.code, "upload_failed");
+        assert_eq!(
+            cli.next_actions,
+            [format!(
+                "mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user"
+            )]
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_refused_check_after_the_commit_says_not_to_upload_again() {
+        let (_server, base_url) =
+            serve(vec![ok(), uploaded(), answer("403 Forbidden", "Forbidden")]);
+        let path = file_of(10);
+        let err = upload(&pointed_at(&base_url), &path, &["--wait"]).expect_err("refused");
+        let cli = cli_error(err);
+        assert_eq!(cli.status, Some(403));
+        assert!(
+            cli.message.contains(&format!(
+                "upload {UPLOAD_ID} was already committed, so running the command again \
+                 would repeat it"
+            )),
+            "{}",
+            cli.message
+        );
+        assert_eq!(
+            cli.next_actions.last().map(String::as_str),
+            Some(
+                format!("mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user --wait").as_str()
+            )
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn an_upload_that_outlasts_the_wait_names_the_command_that_resumes_it() {
+        let (_server, base_url) = serve(vec![ok(), uploaded(), upload_state("committed")]);
+        let path = file_of(10);
+        let err = upload(&pointed_at(&base_url), &path, &["--wait-timeout", "10"])
+            .expect_err("the wait runs out");
+        let cli = cli_error(err);
+        assert_eq!(cli.code, crate::wait::TIMED_OUT);
+        assert_eq!(
+            cli.next_actions,
+            [format!(
+                "mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user --wait"
+            )]
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -1601,6 +1792,7 @@ mod tests {
         let token = Token {
             token: Some("tk.0".to_string()),
             refresh: Some(&refresh),
+            username: Some("user"),
         };
         let (server, base_url) = serve(vec![ok(), uploaded()]);
         let path = file_of(10);
@@ -1618,6 +1810,43 @@ mod tests {
             "{}",
             seen[1].line
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A wait can outlast a login token, so each status check asks again.
+    #[test]
+    fn a_login_token_is_asked_for_again_before_each_status_check() {
+        let asked = std::cell::Cell::new(0);
+        let refresh = || {
+            asked.set(asked.get() + 1);
+            Some(format!("tk.{}", asked.get()))
+        };
+        let token = Token {
+            token: Some("tk.0".to_string()),
+            refresh: Some(&refresh),
+            username: Some("user"),
+        };
+        let (server, base_url) = serve(vec![
+            ok(),
+            uploaded(),
+            upload_state("committed"),
+            upload_state("completed"),
+        ]);
+        let path = file_of(10);
+        upload_with(&pointed_at(&base_url), &path, &["--wait"], token, &|err| {
+            err
+        })
+        .expect("the upload is ingested");
+
+        let seen = server.join().expect("the server thread");
+        assert_eq!(seen.len(), 4);
+        for (check, expected) in seen[2..].iter().zip(["tk.3", "tk.4"]) {
+            assert!(
+                check.line.contains(&format!("access_token={expected}")),
+                "{}",
+                check.line
+            );
+        }
         let _ = std::fs::remove_file(path);
     }
 

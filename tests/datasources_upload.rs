@@ -46,13 +46,18 @@ fn command(config: &Path, base_url: &str) -> Command {
     cmd
 }
 
+/// `flags` go before the command, except the wait flags, which are its own.
 fn upload(config: &Path, base_url: &str, flags: &[&str]) -> Output {
     let file = config.join("earthquakes.geojson");
     std::fs::write(&file, r#"{"type":"FeatureCollection","features":[]}"#).expect("write");
+    let (own, global): (Vec<&str>, Vec<&str>) = flags
+        .iter()
+        .partition(|flag| flag.starts_with("--wait") || **flag == "--no-wait");
     command(config, base_url)
         .args(["-o", "json", "--username", "user"])
-        .args(flags)
+        .args(global)
         .args(["datasources", "upload", "earthquakes"])
+        .args(own)
         .arg(&file)
         .output()
         .expect("run mapbox")
@@ -156,9 +161,14 @@ fn a_token_flag_is_used_for_every_request_over_a_stored_login() {
     .expect("write the stored login");
     let committed = (
         "202 Accepted",
-        format!(r#"{{"upload_id":"{UPLOAD_ID}","status":"committed"}}"#),
+        format!(r#"{{"upload_id":"{UPLOAD_ID}","status":"committed","retry_after_ms":0}}"#),
     );
-    let (server, base_url) = serve(vec![ok(), committed]);
+    let completed = (
+        "200 OK",
+        format!(r#"{{"upload_id":"{UPLOAD_ID}","id":"earthquakes","status":"completed"}}"#),
+    );
+    let (server, base_url) = serve(vec![ok(), committed, completed]);
+    // Waits, the default: one status check, as soon as the server allows.
     let out = upload(&config, &base_url, &["--token", "sk.flag"]);
 
     assert!(
@@ -167,15 +177,24 @@ fn a_token_flag_is_used_for_every_request_over_a_stored_login() {
         String::from_utf8_lossy(&out.stderr)
     );
     let seen = server.join().expect("the server thread");
-    assert_eq!(seen.len(), 2);
+    assert_eq!(seen.len(), 3);
+    assert!(
+        seen[2].starts_with(&format!(
+            "GET /db/v1/datasources/user/earthquakes/uploads/{UPLOAD_ID}?"
+        )),
+        "{}",
+        seen[2]
+    );
     for line in &seen {
         assert!(line.contains("access_token=sk.flag"), "{line}");
     }
-    // The upload's state is the result, on stdout.
+    // One document however many checks it took: only the final state, so
+    // `jq .status` never reads an earlier one first.
     let state: serde_json::Value =
-        serde_json::from_slice(&out.stdout).expect("the upload's state as JSON");
-    assert_eq!(state["upload_id"], UPLOAD_ID);
-    assert_eq!(state["status"], "committed");
+        serde_json::from_slice(&out.stdout).expect("stdout is one JSON document");
+    assert_eq!(state["status"], "completed");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("committed"), "{stderr}");
 }
 
 /// The progress line is redrawn with `\r` and an erase escape, which a log
@@ -206,7 +225,7 @@ fn a_piped_stderr_gets_no_progress_line() {
     }
     let out = cmd
         .args(["-o", "json", "--username", "user", "--token", "sk.flag"])
-        .args(["datasources", "upload", "earthquakes"])
+        .args(["datasources", "upload", "earthquakes", "--no-wait"])
         .arg(&file)
         .output()
         .expect("run mapbox");
@@ -227,7 +246,11 @@ fn debug_lines_name_each_request_without_the_token() {
     );
     let (server, base_url) = serve(vec![ok(), committed]);
     let config = config_dir("debug");
-    let out = upload(&config, &base_url, &["--debug", "--token", "sk.secret"]);
+    let out = upload(
+        &config,
+        &base_url,
+        &["--debug", "--token", "sk.secret", "--no-wait"],
+    );
 
     assert!(
         out.status.success(),

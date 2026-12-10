@@ -77,7 +77,6 @@ fn read_cache(home: &Path) -> Option<serde_json::Value> {
 fn command(home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mapbox"));
     cmd.env_remove("MAPBOX_ACCESS_TOKEN")
-        .env_remove("MapboxAccessToken")
         .env_remove("MAPBOX_USERNAME")
         .env_remove("MAPBOX_OUTPUT")
         .env_remove("MAPBOX_NO_UPDATE_CHECK")
@@ -443,7 +442,6 @@ fn under_a_pty(
         let output = Command::new("script")
             .args(argv)
             .env_remove("MAPBOX_ACCESS_TOKEN")
-            .env_remove("MapboxAccessToken")
             .env_remove("MAPBOX_USERNAME")
             .env_remove("MAPBOX_OUTPUT")
             .env_remove("MAPBOX_NO_UPDATE_CHECK")

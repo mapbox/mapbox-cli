@@ -44,7 +44,6 @@ fn config_dir(home: &Path) -> PathBuf {
 fn command(home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mapbox"));
     cmd.env_remove("MAPBOX_ACCESS_TOKEN")
-        .env_remove("MapboxAccessToken")
         .env_remove("MAPBOX_USERNAME")
         .env_remove("MAPBOX_OUTPUT")
         .env_remove("MAPBOX_CLI_NO_TELEMETRY")
@@ -573,7 +572,6 @@ fn a_users_token_never_reaches_the_send() {
         let _ = command(&home)
             .env("MAPBOX_INTERNAL_TELEMETRY_URL", &url)
             .env("MAPBOX_ACCESS_TOKEN", "sk.env")
-            .env("MapboxAccessToken", "sk.legacy")
             .env("MAPBOX_CLI_TOKEN", "pk.cli")
             .args(args)
             .output()
@@ -1160,7 +1158,6 @@ fn a_logged_in_run_sends_with_the_clis_token() {
             // A `pk.` token passes the check a fetched token must, so it
             // would get through a fallback that `sk.` and `tk.` would not.
             .env("MAPBOX_ACCESS_TOKEN", "pk.env")
-            .env("MapboxAccessToken", "sk.legacy")
             .args(args)
             .output()
             .expect("run mapbox");

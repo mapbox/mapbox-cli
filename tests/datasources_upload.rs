@@ -38,7 +38,6 @@ fn command(config: &Path, base_url: &str) -> Command {
         .env("MAPBOX_CONFIG_DIR", config)
         .env_remove("MAPBOX_CLI_TOKEN")
         .env_remove("MAPBOX_ACCESS_TOKEN")
-        .env_remove("MapboxAccessToken")
         .env_remove("MAPBOX_USERNAME")
         .env_remove("MAPBOX_OUTPUT")
         .env_remove("MAPBOX_DEBUG")

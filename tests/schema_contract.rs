@@ -38,7 +38,6 @@ fn command() -> Command {
         .env("MAPBOX_INTERNAL_CLI_TOKEN_URL", "http://127.0.0.1:9/")
         .env("MAPBOX_INTERNAL_TOKENS_URL", "http://127.0.0.1:9/");
     cmd.env_remove("MAPBOX_ACCESS_TOKEN")
-        .env_remove("MapboxAccessToken")
         .env_remove("MAPBOX_USERNAME")
         .env_remove("MAPBOX_OUTPUT")
         .env("HOME", &home)
@@ -486,7 +485,6 @@ fn a_token_never_reaches_the_output() {
     // the schema names the variables, never their values.
     let out = command()
         .env("MAPBOX_ACCESS_TOKEN", "sk.SENTINEL_ENV_TOKEN")
-        .env("MapboxAccessToken", "pk.SENTINEL_ALT_TOKEN")
         .env("MAPBOX_USERNAME", "sentinel-env-user")
         .args([
             "--token",

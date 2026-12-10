@@ -1,8 +1,8 @@
 #!/bin/sh
 # Exercises scripts/install.sh end to end without touching the network or
 # anything outside a scratch directory: the channel is a directory served over
-# file://, the "binary" is a shell script that prints a version, and pipx,
-# python3, tilesets and uname are stood in for per case.
+# file://, the "binary" is a shell script that prints a version, and uname
+# and the like are stood in for per case.
 #
 # Run it by hand with `sh scripts/test-install.sh`; ci.yml runs it on macOS and
 # Linux both, because the portability it guards — shasum vs sha256sum, BSD vs
@@ -59,8 +59,8 @@ case "$(uname -s)/$(uname -m)" in
 esac
 
 # The cases run with a PATH of their own rather than the caller's: a real
-# `tilesets` or `pipx` in ~/.local/bin or /opt/homebrew/bin would otherwise
-# decide the answer to half of them. Only the standard directories are kept,
+# tool in ~/.local/bin or /opt/homebrew/bin would otherwise decide what they
+# see. Only the standard directories are kept,
 # plus whatever holds a tool install.sh needs that is not in them.
 SAFE_PATH='/usr/bin:/bin:/usr/sbin:/sbin'
 for tool in curl tar sed tr cut mktemp uname python3; do
@@ -82,19 +82,12 @@ fi
 # Resolved once, by absolute path, and out of SAFE_PATH rather than the
 # caller's: cases put a fake python3 on PATH, and a pyenv shim would prepend
 # its own version directory to PATH for everything it starts — which is how a
-# real `tilesets` gets into a child that is supposed to have none.
+# real tool gets into a child that is supposed to have none.
 PYTHON3="$(PATH="$SAFE_PATH" command -v python3 2>/dev/null || command -v python3 2>/dev/null || true)"
 [ -n "$PYTHON3" ] || {
     echo 'these tests need python3 (install.sh does not)' >&2
     exit 1
 }
-
-for leaked in tilesets pipx; do
-    if PATH="$SAFE_PATH" command -v "$leaked" >/dev/null 2>&1; then
-        echo "warning: a real ${leaked} is on ${SAFE_PATH}; the Tilesets CLI" >&2
-        echo "         cases assume neither pipx nor tilesets is installed" >&2
-    fi
-done
 
 sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -404,74 +397,11 @@ EOF
 
 mkdir -p "$SHIMS"
 
-# `pipx install` without the mutation: drops a `tilesets` beside itself, so
-# the success path — including reading the version back — is what runs.
+# Never run: the installer no longer installs the Tilesets CLI. Here so a
+# case can show that.
 cat >"${SHIMS}/pipx" <<'EOF'
 #!/bin/sh
 echo "fake pipx: $*"
-cat >"$(dirname "$0")/tilesets" <<'INNER'
-#!/bin/sh
-echo "tilesets, version 1.11.0"
-INNER
-chmod 755 "$(dirname "$0")/tilesets"
-EOF
-
-# A pipx that reports success and installs nothing reachable, the shape of a
-# pip --user install landing in a directory that is not on PATH.
-cat >"${SHIMS}/pipx-silent" <<'EOF'
-#!/bin/sh
-echo "fake pipx: $*"
-EOF
-
-# A pipx that fails, the way a broken network or index does.
-cat >"${SHIMS}/pipx-fail" <<'EOF'
-#!/bin/sh
-echo "fake pipx: Could not find a version that satisfies mapbox-tilesets"
-exit 1
-EOF
-
-cat >"${SHIMS}/tilesets" <<'EOF'
-#!/bin/sh
-echo "tilesets, version 1.11.0"
-EOF
-
-# python3 stand-ins. install.sh runs two `-c` probes — the 3.10+ version gate
-# and the PEP 668 marker — so these tell them apart by what the code they are
-# handed mentions. `-m pip` is the install, which must never reach a real
-# interpreter.
-cat >"${SHIMS}/python3-310" <<'EOF'
-#!/bin/sh
-case "${1:-} ${2:-}" in
-    *EXTERNALLY-MANAGED*) exit 1 ;;      # not managed: pip --user is allowed
-    -c*) exit 0 ;;                       # 3.10 or newer
-    -m*)
-        echo "fake python3 $*"
-        cat >"$(dirname "$0")/tilesets" <<'INNER'
-#!/bin/sh
-echo "tilesets, version 1.11.0"
-INNER
-        chmod 755 "$(dirname "$0")/tilesets"
-        ;;
-esac
-EOF
-
-# 3.10+, and managed by the OS: `pip install --user` is refused outright, so
-# install.sh must not reach for it. Debian 12 and Ubuntu 23.04 onward.
-cat >"${SHIMS}/python3-310-managed" <<'EOF'
-#!/bin/sh
-case "${1:-} ${2:-}" in
-    *EXTERNALLY-MANAGED*) exit 0 ;;
-    -c*) exit 0 ;;
-    -m*) echo "fake python3 $*" ;;
-esac
-EOF
-
-cat >"${SHIMS}/python3-39" <<'EOF'
-#!/bin/sh
-case "${1:-}" in
-    -c) exit 1 ;;
-    *) echo "fake python3: $*" ;;
-esac
 EOF
 
 cat >"${SHIMS}/uname-unsupported" <<'EOF'
@@ -680,7 +610,6 @@ shim() { # shim-name [name-on-path]
 
 start 'installs the binary the manifest names'
 new_case_env happy
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 expect_file "${BIN_DIR}/mapbox" 'the binary is in the install dir'
@@ -697,7 +626,6 @@ expect_no_out '.mapbox.install.' 'leaves no staging file behind'
 
 start 'every request it makes says it came from the installer'
 new_case_env user-agent
-export MAPBOX_INSTALL_TILESETS=no
 shim curl-recording curl
 CURL_LOG="${CASE_DIR}/curl-args"
 : >"$CURL_LOG"
@@ -720,7 +648,6 @@ unset MAPBOX_TEST_CURL_LOG
 
 start 'a WSL install says so rather than passing for Linux'
 new_case_env wsl
-export MAPBOX_INSTALL_TILESETS=no
 export WSL_DISTRO_NAME=Ubuntu-24.04
 shim curl-recording curl
 shim uname-linux uname
@@ -738,7 +665,6 @@ unset MAPBOX_TEST_CURL_LOG WSL_DISTRO_NAME
 
 start 'a Rosetta install says so rather than passing for an Intel Mac'
 new_case_env rosetta
-export MAPBOX_INSTALL_TILESETS=no
 shim curl-recording curl
 shim uname-darwin-intel uname
 shim sysctl-translated sysctl
@@ -763,7 +689,6 @@ unset MAPBOX_TEST_CURL_LOG
 
 start 'MAPBOX_CLI_INSTALL_SOURCE names what did the installing'
 new_case_env install-source
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_CLI_INSTALL_SOURCE='onboarding script; rm -rf /'
 shim curl-recording curl
 CURL_LOG="${CASE_DIR}/curl-args"
@@ -777,7 +702,6 @@ unset MAPBOX_TEST_CURL_LOG MAPBOX_CLI_INSTALL_SOURCE
 
 start 'DISABLE_TELEMETRY keeps it down to the product token'
 new_case_env telemetry-off
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_CLI_INSTALL_SOURCE=dockerfile
 export DISABLE_TELEMETRY=1
 shim curl-recording curl
@@ -800,7 +724,6 @@ unset MAPBOX_TEST_CURL_LOG DISABLE_TELEMETRY MAPBOX_CLI_INSTALL_SOURCE
 
 start 'MAPBOX_CLI_NO_TELEMETRY is honored, and outranks the old name'
 new_case_env telemetry-new-name
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_CLI_INSTALL_SOURCE=dockerfile
 shim curl-recording curl
 CURL_LOG="${CASE_DIR}/curl-args"
@@ -855,7 +778,6 @@ fi
 start 'a checksum that does not match installs nothing'
 new_case_env bad-sha
 export MAPBOX_CLI_BASE_URL="file://${BAD_SHA}"
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 1 "$status" 'exits 1'
 expect_out 'checksum mismatch' 'says the checksum did not match'
@@ -866,7 +788,6 @@ expect_no_file "${BIN_DIR}/mapbox" 'and nothing was'
 start 'an artifact that checksums out and then will not run'
 new_case_env broken-binary
 export MAPBOX_CLI_BASE_URL="file://${BROKEN}"
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 1 "$status" 'exits 1'
 expect_out 'it does not run here' 'checks by running --version rather than assuming'
@@ -890,7 +811,6 @@ expect_out 'could not read' 'says which URL it could not read'
 start 'MAPBOX_CLI_VERSION pins a version directory'
 new_case_env pinned
 export MAPBOX_CLI_VERSION=v0.1.0-dev.abc1234
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 expect_out 'Installed mapbox 0.1.0-dev.abc1234' 'installs that exact version'
@@ -903,7 +823,6 @@ expect_out 'Installing Mapbox CLI 0.1.0-dev.abc1234' 'names the version it resol
 start 'MAPBOX_CLI_VERSION accepts a version without the leading v'
 new_case_env pinned-bare
 export MAPBOX_CLI_VERSION=0.1.0-dev.abc1234
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 expect_out 'Installed mapbox 0.1.0-dev.abc1234' 'installs that exact version'
@@ -914,7 +833,6 @@ expect_out 'Installing Mapbox CLI 0.1.0-dev.abc1234' 'and resolved the v-prefixe
 start 'a channel name that is not a version is left alone'
 new_case_env pinned-latest
 export MAPBOX_CLI_VERSION=latest
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 expect_out 'Installing Mapbox CLI 9.9.9' 'asked for latest, not vlatest'
@@ -969,7 +887,6 @@ start 'reinstalling reports the version it replaced'
 new_case_env upgrade
 printf '#!/bin/sh\necho "mapbox 0.0.1"\n' >"${BIN_DIR}/mapbox"
 chmod 755 "${BIN_DIR}/mapbox"
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 expect_out 'replaced mapbox 0.0.1' 'reports old to new'
@@ -982,7 +899,6 @@ mkdir -p "$OTHER"
 printf '#!/bin/sh\necho "mapbox 0.0.2"\n' >"${OTHER}/mapbox"
 chmod 755 "${OTHER}/mapbox"
 export PATH="${OTHER}:${BIN_DIR}:${PATH}"
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 expect_out "still resolves to ${OTHER}/mapbox" 'names the other binary'
@@ -997,7 +913,6 @@ mkdir -p "$OTHER"
 printf '#!/bin/sh\necho "mapbox 0.0.2"\n' >"${OTHER}/mapbox"
 chmod 755 "${OTHER}/mapbox"
 export PATH="${OTHER}:${PATH}"
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 expect_out "Added ${BIN_DIR} to PATH" 'puts the install dir on PATH'
@@ -1016,7 +931,6 @@ chmod 755 "${OTHER}/mapbox"
 # stays quiet — while a shell that has already run the other copy goes on
 # reporting 0.0.2. That gap is what this case pins.
 export PATH="${BIN_DIR}:${OTHER}:${PATH}"
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 expect_out "another mapbox at ${OTHER}/mapbox" 'names the other binary'
@@ -1029,7 +943,6 @@ expect_says "$("${OTHER}/mapbox" --version)" 'mapbox 0.0.2' 'the other binary is
 start 'an install dir that is on PATH gets no PATH advice'
 new_case_env on-path
 export PATH="${BIN_DIR}:${PATH}"
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 expect_no_out 'is not on your PATH' 'says nothing about PATH'
@@ -1039,7 +952,6 @@ expect_no_out 'another mapbox at' 'and nothing about a second copy, because ther
 start 'an install dir that is not on PATH is added through the profile'
 new_case_env off-path
 export SHELL=/bin/zsh
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 # BIN_DIR is outside HOME, so the line carries it verbatim.
@@ -1059,7 +971,6 @@ expect_says "$lines" 1 'and does not write it twice'
 start 'a dir under HOME keeps HOME literal in the profile'
 new_case_env off-path-home
 export MAPBOX_INSTALL_DIR="${HOME}/.local/bin"
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 # shellcheck disable=SC2016
@@ -1072,7 +983,6 @@ start 'zsh honors ZDOTDIR, and fish gets fish_add_path'
 new_case_env off-path-shells
 export SHELL=/bin/zsh
 export ZDOTDIR="${HOME}/zdot"
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 expect_file "${ZDOTDIR}/.zshrc" 'writes ZDOTDIR/.zshrc'
@@ -1088,7 +998,6 @@ start 'MAPBOX_NO_MODIFY_PATH leaves the profile alone and prints the line'
 new_case_env no-modify-path
 export SHELL=/bin/zsh
 export MAPBOX_NO_MODIFY_PATH=1
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 expect_no_file "${HOME}/.zshrc" 'writes no profile'
@@ -1104,7 +1013,6 @@ expect_file "${HOME}/.zshrc" 'MAPBOX_NO_MODIFY_PATH=0 is not an opt-out'
 start 'a mention of the dir that does not put it on PATH is not mistaken for one'
 new_case_env off-path-near-miss
 export SHELL=/bin/zsh
-export MAPBOX_INSTALL_TILESETS=no
 # The $PATH is meant literally: it is profile text.
 # shellcheck disable=SC2016
 printf '# %s is where mapbox goes\nexport PATH="%s2:$PATH"\nalias m=%s/mapbox\n' \
@@ -1118,7 +1026,6 @@ if [ "$(uname -s)" = Darwin ]; then
     start 'bash on macOS writes to an existing .profile rather than shadowing it'
     new_case_env off-path-bash-profile
     export SHELL=/bin/bash
-    export MAPBOX_INSTALL_TILESETS=no
     echo 'export EDITOR=vi' >"${HOME}/.profile"
     run_piped && status=0 || status=$?
     expect_status 0 "$status" 'exits 0'
@@ -1128,7 +1035,6 @@ fi
 
 start 'a terminal gets color and NO_COLOR takes it away'
 new_case_env color
-export MAPBOX_INSTALL_TILESETS=no
 unset NO_COLOR
 export TERM=xterm
 run_interactive '' && status=0 || status=$?
@@ -1141,7 +1047,6 @@ expect_no_out "$(printf '\033[32m')" 'and drops it under NO_COLOR'
 start 'an install dir that does not exist yet'
 new_case_env fresh-dir
 export MAPBOX_INSTALL_DIR="${BIN_DIR}/nested/deeper"
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 expect_file "${BIN_DIR}/nested/deeper/mapbox" 'created the directory and installed into it'
@@ -1163,160 +1068,29 @@ fi
 
 # --- the Tilesets CLI ------------------------------------------------------
 
-start 'no terminal: the prompt is skipped, not answered yes'
-new_case_env no-tty
-shim pipx
-run_piped && status=0 || status=$?
-expect_status 0 "$status" 'exits 0 rather than blocking (124 would be a hang)'
-expect_file "${BIN_DIR}/mapbox" 'mapbox is installed'
-expect_out 'Tilesets CLI is not installed' 'says what is missing'
-expect_out 'pipx install mapbox-tilesets' 'gives the command instead of asking'
-expect_no_out 'Install the Tilesets CLI too?' 'does not ask when nobody can answer'
-expect_no_out 'fake pipx' 'installs nothing unasked'
-
-start 'a terminal, answered no'
-new_case_env tty-no
-shim pipx
-run_interactive n && status=0 || status=$?
-expect_status 0 "$status" 'a declined extra is not an install failure'
-expect_file "${BIN_DIR}/mapbox" 'mapbox is installed'
-expect_out 'Install the Tilesets CLI too?' 'asks'
-expect_out 'Only the deprecated mapbox tilesets-cli command needs it' 'says which command needs it'
-expect_out 'mapbox tilesets and mapbox datasources' 'points to the native commands'
-expect_order 'Installed mapbox 9.9.9' 'Install the Tilesets CLI too?' \
-    'reports the finished install before the question, not after'
-expect_order 'Install the Tilesets CLI too?' 'is ready.' 'and the summary after it'
-expect_says "$("${BIN_DIR}/mapbox" --version)" 'mapbox 9.9.9' 'and mapbox runs after answering no'
-expect_out 'pipx install mapbox-tilesets' 'falls back to printing the instructions'
-expect_no_out 'fake pipx' 'runs no installer'
-
-start 'a terminal, answered with a bare newline'
-new_case_env tty-default
-shim pipx
-run_interactive '' && status=0 || status=$?
-expect_status 0 "$status" 'exits 0'
-expect_out 'Install the Tilesets CLI too?' 'asks'
-expect_no_out 'fake pipx' 'the default is no'
-
-start 'a terminal, answered yes'
-new_case_env tty-yes
+start 'the Tilesets CLI is neither offered nor installed'
+new_case_env tilesets-gone
 shim pipx
 run_interactive y && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
-expect_file "${BIN_DIR}/mapbox" 'mapbox is installed'
-expect_out 'Install the Tilesets CLI too?' 'asks'
-expect_out 'Installing the Tilesets CLI with pipx' 'prefers pipx when it is there'
-expect_out 'fake pipx: install mapbox-tilesets' 'shows its progress while it runs'
-expect_out 'Tilesets CLI: tilesets, version 1.11.0' 'reads the version back'
-
-start 'MAPBOX_INSTALL_TILESETS=yes answers ahead of time'
-new_case_env preanswered-yes
-shim pipx
-export MAPBOX_INSTALL_TILESETS=yes
-run_piped && status=0 || status=$?
-expect_status 0 "$status" 'exits 0'
-expect_no_out 'Install the Tilesets CLI too?' 'does not ask'
-expect_out 'Installing the Tilesets CLI with pipx' 'installs with no terminal in sight'
-expect_no_out 'fake pipx' 'and keeps its output out of a log nobody watches live'
-
-start 'MAPBOX_INSTALL_TILESETS with a value that is neither yes nor no'
-new_case_env preanswered-junk
-shim pipx
-export MAPBOX_INSTALL_TILESETS=maybe
-run_piped && status=0 || status=$?
-expect_status 0 "$status" 'exits 0'
-expect_out 'neither yes nor no' 'says the value was not understood'
-expect_no_out 'fake pipx' 'installs nothing on an unclear answer'
-
-start 'no pipx, but a Python 3.10+ to fall back on'
-new_case_env pip-fallback
-shim python3-310 python3
-export MAPBOX_INSTALL_TILESETS=yes
-run_piped && status=0 || status=$?
-expect_status 0 "$status" 'exits 0'
-expect_out 'pipx is not installed' 'says why it is not using pipx'
-expect_out 'with pip --user' 'falls back to pip --user'
-expect_no_out 'fake python3' 'and keeps pip'"'"'s output out of the way'
-expect_out 'Tilesets CLI: tilesets, version 1.11.0' 'reads the version back'
-
-start 'no pipx and an OS-managed python3: refuse rather than run a doomed pip'
-new_case_env managed-python
-shim python3-310-managed python3
-export MAPBOX_INSTALL_TILESETS=yes
-run_piped && status=0 || status=$?
-expect_status 0 "$status" 'still exits 0 — mapbox itself installed'
-expect_file "${BIN_DIR}/mapbox" 'mapbox is installed'
-expect_out 'managed by your OS (PEP 668)' 'names why pip is not an option'
-expect_out 'apt install pipx' 'points at the thing that does work there'
-expect_no_out 'fake python3 -m pip' 'does not run pip at all'
-expect_no_out 'with pip --user' 'does not announce a fallback it will not take'
-
-start 'no pipx and no Python 3.10+: refuse rather than guess'
-new_case_env no-python
-shim python3-39 python3
-export MAPBOX_INSTALL_TILESETS=yes
-run_piped && status=0 || status=$?
-expect_status 0 "$status" 'still exits 0 — mapbox itself installed'
-expect_file "${BIN_DIR}/mapbox" 'mapbox is installed'
-expect_out 'Cannot install it here' 'refuses'
-expect_out 'no Python 3.10+' 'says what is missing'
-expect_out 'pipx install mapbox-tilesets' 'prints the instructions instead'
-expect_no_out 'fake python3 -m pip' 'runs no installer'
-
-start 'an install that reports success but lands off PATH'
-new_case_env unreachable
-shim pipx-silent pipx
-export MAPBOX_INSTALL_TILESETS=yes
-run_piped && status=0 || status=$?
-expect_status 0 "$status" 'exits 0'
-expect_out 'Installing the Tilesets CLI with pipx' 'ran the installer'
-expect_out 'is not on your PATH' 'says the binary is not reachable'
-expect_out 'MAPBOX_TILESETS_CLI' 'offers the override'
-
-start 'a failed install shows what the installer said'
-new_case_env tilesets-fail
-shim pipx-fail pipx
-export MAPBOX_INSTALL_TILESETS=yes
-run_piped && status=0 || status=$?
-expect_status 0 "$status" 'still exits 0 — mapbox itself installed'
-expect_out 'did not succeed' 'says it failed'
-expect_out 'Could not find a version' 'and shows the log it hid while it ran'
-expect_out 'pipx install mapbox-tilesets' 'then the instructions'
-
-start 'a tilesets already on PATH is reported and nothing is asked'
-new_case_env tilesets-present
-shim tilesets
-shim pipx
-run_piped && status=0 || status=$?
-expect_status 0 "$status" 'exits 0'
-expect_out 'Tilesets CLI: tilesets, version 1.11.0' 'reports its version'
-expect_no_out 'is not installed' 'says nothing else about it'
-expect_no_out 'Install the Tilesets CLI too?' 'does not ask'
+expect_no_out 'Tilesets CLI' 'says nothing about it'
 expect_no_out 'fake pipx' 'installs nothing'
 
-start 'MAPBOX_TILESETS_CLI is honored, set or broken'
-new_case_env tilesets-override
+start 'MAPBOX_INSTALL_TILESETS=yes is told it is no longer installed'
+new_case_env tilesets-yes
 shim pipx
-mkdir -p "${CASE_DIR}/opt"
-cp "${SHIMS}/tilesets" "${CASE_DIR}/opt/ts"
-export MAPBOX_TILESETS_CLI="${CASE_DIR}/opt/ts"
+export MAPBOX_INSTALL_TILESETS=yes
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
-expect_out "Tilesets CLI: ${CASE_DIR}/opt/ts (MAPBOX_TILESETS_CLI)" 'reports the override'
-expect_no_out 'Install the Tilesets CLI too?' 'does not offer to install over an override'
+expect_out 'The Tilesets CLI is no longer installed here' 'says why nothing was installed'
+expect_out 'mapbox tilesets and mapbox datasources' 'points to the native commands'
+expect_out 'pipx install mapbox-tilesets' 'and how to install it by hand'
 expect_no_out 'fake pipx' 'installs nothing'
-
-export MAPBOX_TILESETS_CLI="${CASE_DIR}/opt/gone"
-run_piped && status=0 || status=$?
-expect_status 0 "$status" 'a broken override is not an install failure'
-expect_out 'where there is no' 'says the override points nowhere'
-expect_no_out 'fake pipx' 'does not install over a deliberate override'
 
 # --- the coding agent skill -------------------------------------------------
 
 start 'no coding agent detected: silent, nothing offered'
 new_case_env no-agent
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
 expect_no_out 'coding agent' 'says nothing about a step that has nothing to do'
@@ -1325,7 +1099,6 @@ expect_no_out 'MCP' 'nor about the MCP servers'
 start 'MAPBOX_CLI_NO_AGENT_SETUP opts out even though an agent was detected'
 new_case_env agent-opt-out
 export MAPBOX_CLI_BASE_URL="file://${AGENT_CHANNEL}"
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_CLI_NO_AGENT_SETUP=1
 export MAPBOX_TEST_MCP_MODE=fresh
 run_piped && status=0 || status=$?
@@ -1336,7 +1109,6 @@ expect_no_out 'MCP' 'skips the MCP question too'
 start 'no terminal: the question is skipped, not answered yes'
 new_case_env agent-no-tty
 export MAPBOX_CLI_BASE_URL="file://${AGENT_CHANNEL}"
-export MAPBOX_INSTALL_TILESETS=no
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0 rather than blocking (124 would be a hang)'
 expect_out 'Coding agents found: claude.' 'names the agent'
@@ -1347,7 +1119,6 @@ expect_out 'mapbox agent-skills install --global' 'the second manual command'
 start 'a terminal, answered no'
 new_case_env agent-tty-no
 export MAPBOX_CLI_BASE_URL="file://${AGENT_CHANNEL}"
-export MAPBOX_INSTALL_TILESETS=no
 run_interactive "$(printf 'n\nn')" && status=0 || status=$?
 expect_status 0 "$status" 'a declined setup is not an install failure'
 expect_out 'Coding agents found: claude.' 'names the agent'
@@ -1362,7 +1133,6 @@ expect_out '      mapbox generate-skills --global' 'and its commands under that'
 start 'a terminal, answered yes: fresh install'
 new_case_env agent-tty-yes-fresh
 export MAPBOX_CLI_BASE_URL="file://${AGENT_CHANNEL}"
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_TEST_INSTALL_MODE=ok
 run_interactive "$(printf 'y\nn')" && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
@@ -1372,7 +1142,6 @@ expect_out 'Installed the Mapbox Agent Skills library for: claude.' 'reports the
 start 'a terminal, answered yes: reinstall with nothing locally changed'
 new_case_env agent-tty-yes-reinstall-clean
 export MAPBOX_CLI_BASE_URL="file://${AGENT_CHANNEL}"
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_TEST_INSTALL_MODE=already_installed
 export MAPBOX_TEST_UPDATE_MODE=clean
 run_interactive "$(printf 'y\nn')" && status=0 || status=$?
@@ -1383,7 +1152,6 @@ expect_no_out 'have local changes and were left alone' 'nothing was skipped'
 start 'a terminal, answered yes: reinstall with a local edit is never overwritten'
 new_case_env agent-tty-yes-reinstall-dirty
 export MAPBOX_CLI_BASE_URL="file://${AGENT_CHANNEL}"
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_TEST_INSTALL_MODE=already_installed
 export MAPBOX_TEST_UPDATE_MODE=dirty
 run_interactive "$(printf 'y\nn')" && status=0 || status=$?
@@ -1402,7 +1170,6 @@ expect_no_out 'Updated the Mapbox Agent Skills library' 'does not claim to have 
 start 'MCP, no terminal: not asked, not added'
 new_case_env mcp-no-tty
 export MAPBOX_CLI_BASE_URL="file://${AGENT_CHANNEL}"
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_TEST_MCP_MODE=fresh
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0 rather than blocking (124 would be a hang)'
@@ -1415,7 +1182,6 @@ expect_out 'mapbox mcp install --global' 'gives the manual command'
 start 'MCP, a terminal, answered yes'
 new_case_env mcp-tty-yes
 export MAPBOX_CLI_BASE_URL="file://${AGENT_CHANNEL}"
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_TEST_MCP_MODE=fresh
 run_interactive "$(printf 'n\ny')" && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
@@ -1458,7 +1224,6 @@ expect_order 'Set up the mapbox CLI skill' 'Add the Mapbox MCP servers' 'after t
 start 'MCP, a terminal, answered no'
 new_case_env mcp-tty-no
 export MAPBOX_CLI_BASE_URL="file://${AGENT_CHANNEL}"
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_TEST_MCP_MODE=fresh
 run_interactive "$(printf 'n\nn')" && status=0 || status=$?
 expect_status 0 "$status" 'a declined setup is not an install failure'
@@ -1469,7 +1234,6 @@ expect_says "$(mcp_ran)" no 'and never runs mapbox mcp'
 start 'MCP, everything already registered: asked, and a yes says so'
 new_case_env mcp-registered
 export MAPBOX_CLI_BASE_URL="file://${AGENT_CHANNEL}"
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_TEST_MCP_MODE=registered
 run_interactive "$(printf 'n\ny')" && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
@@ -1479,7 +1243,6 @@ expect_no_out 'Added Mapbox' 'claims to add nothing'
 
 start 'MCP, only VS Code, which takes no skill: still offered'
 new_case_env mcp-vscode-only
-export MAPBOX_INSTALL_TILESETS=no
 mkdir -p "${HOME}/.vscode"
 run_piped && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
@@ -1489,7 +1252,6 @@ expect_says "$(mcp_ran)" no 'without running mapbox mcp'
 
 start 'MCP, only VS Code, opted out: nothing said'
 new_case_env mcp-vscode-opt-out
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_CLI_NO_AGENT_SETUP=1
 mkdir -p "${HOME}/.vscode"
 run_piped && status=0 || status=$?
@@ -1499,7 +1261,6 @@ expect_no_out 'MCP' 'the opt-out covers it too'
 start 'MCP, an agent found but no client mapbox can register with: a yes says so'
 new_case_env mcp-no-client
 export MAPBOX_CLI_BASE_URL="file://${AGENT_CHANNEL}"
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_TEST_MCP_MODE=none
 run_interactive "$(printf 'n\ny')" && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'
@@ -1510,7 +1271,6 @@ expect_no_out 'to see why and try again' 'with nothing to retry'
 start 'MCP, a failed registration is reported, not fatal'
 new_case_env mcp-fail
 export MAPBOX_CLI_BASE_URL="file://${AGENT_CHANNEL}"
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_TEST_MCP_MODE=fail
 run_interactive "$(printf 'n\ny')" && status=0 || status=$?
 expect_status 0 "$status" 'mapbox itself is still installed'
@@ -1522,7 +1282,6 @@ expect_out 'Could not add Mapbox MCP to VS Code' 'a failure whose error text has
 start 'MCP, TERM=dumb: no spinner escape codes'
 new_case_env mcp-dumb
 export MAPBOX_CLI_BASE_URL="file://${AGENT_CHANNEL}"
-export MAPBOX_INSTALL_TILESETS=no
 export MAPBOX_TEST_MCP_MODE=fresh
 TERM=dumb run_interactive "$(printf 'n\ny')" && status=0 || status=$?
 expect_status 0 "$status" 'exits 0'

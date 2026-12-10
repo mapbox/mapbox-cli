@@ -52,9 +52,7 @@ pub const DEFAULT_BINARY: &str = "tilesets";
 /// isn't activated, a vendored copy).
 const BINARY_ENV: &str = "MAPBOX_TILESETS_CLI";
 
-/// Oldest Python `mapbox-tilesets` supports. `scripts/install.sh`'s
-/// `python3_at_least_310` tests the same requirement; change one and change
-/// the other.
+/// Oldest Python `mapbox-tilesets` supports.
 ///
 /// Not compiled on Windows, where the package is unsupported and no arm
 /// quotes a Python version — same gate as [`installed_python3_version`].
@@ -622,12 +620,9 @@ fn installed_python3_version() -> Option<String> {
 }
 
 /// Turns a spawn failure into an actionable message — for the common case
-/// (not installed) that means install instructions, not an errno.
-///
-/// `scripts/install.sh` offers to run one of these commands at the end of an
-/// install, and prints these same instructions when it cannot or the user
-/// declines. The two wordings are the same explanation in two languages;
-/// change one and change the other.
+/// (not installed) that means install instructions, not an errno. The
+/// installers no longer install `tilesets`, so this is where a user who
+/// still needs it learns how.
 fn launch_failed(path: &std::path::Path, overridden: bool, err: std::io::Error) -> Error {
     if err.kind() != ErrorKind::NotFound {
         return anyhow!("Could not run `{}`: {err}", path.display());
@@ -1123,9 +1118,8 @@ mod tests {
         #[cfg(not(windows))]
         {
             assert!(msg.contains("pipx install mapbox-tilesets"), "{msg}");
-            // The constant, not a hand-typed "3.10" — this is what stops the
-            // requirement drifting out of sync with `scripts/install.sh`
-            // again.
+            // The constant, not a hand-typed "3.10", so the message can't
+            // drift from the requirement.
             assert!(msg.contains(PYTHON_MIN_VERSION), "{msg}");
         }
 

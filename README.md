@@ -112,19 +112,15 @@ coding agent above or VS Code is installed, with the same rules: no terminal
 means no.
 Set `MAPBOX_CLI_NO_AGENT_SETUP=1` to skip both questions.
 
-On macOS and Linux, `install.sh` also offers to install the
-[Tilesets CLI](https://github.com/mapbox/tilesets-cli), which only the
-deprecated `mapbox tilesets-cli` needs. `MAPBOX_INSTALL_TILESETS=yes` or `no` answers
-that question in advance; with no terminal, the answer is no. To install
-without being asked anything:
+To install without being asked anything:
 
 ```sh
-curl -fsSL https://cli.mapbox.com/install.sh | MAPBOX_CLI_NO_AGENT_SETUP=1 MAPBOX_INSTALL_TILESETS=no sh
+curl -fsSL https://cli.mapbox.com/install.sh | MAPBOX_CLI_NO_AGENT_SETUP=1 sh
 ```
 
 `install.sh` records each run in `~/.local/state/mapbox-cli/install.log`
 (under `$XDG_STATE_HOME` when that is set): every step, and the full output of
-each `mapbox` and Tilesets command it ran after installing the binary. The
+each `mapbox` command it ran after installing the binary. The
 previous run's log is kept as `install.log.1`.
 
 ### Download the archive yourself

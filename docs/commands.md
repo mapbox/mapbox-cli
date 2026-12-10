@@ -170,7 +170,7 @@ nests, and is typed `mapbox styles draft get`.
 [workflow.uninstall](#mapbox-workflow-uninstall) ·
 [workflow.run](#mapbox-workflow-run)
 
-**[Tilesets CLI](#tilesets-cli)** — [tilesets-cli](#mapbox-tilesets-cli-args)
+**[Tilesets CLI](#tilesets-cli)** (deprecated) — [tilesets-cli](#mapbox-tilesets-cli-args)
 
 Then [Errors](#errors) — the shape a failure takes in each mode.
 
@@ -3894,8 +3894,8 @@ API, vector from the Vector Tiles API, and `query` from the Tilequery API.
 They are one command group (#116) because a caller asking about a tileset
 is asking the same kind of question whichever API answers it.
 
-Not to be confused with [`mapbox tilesets-cli`](#tilesets-cli), which
-forwards to the separately installed Python Tilesets CLI.
+`mapbox tilesets` replaces the deprecated
+[`mapbox tilesets-cli`](#tilesets-cli) proxy, together with `mapbox datasources`.
 
 Reading a tileset, its recipe or its jobs, quoting a publish, and every
 change need `datasources:read` as well as a `tilesets:*` scope; `list` and

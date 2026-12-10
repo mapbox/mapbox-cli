@@ -544,7 +544,6 @@ function New-CaseEnv([string]$Name) {
     $env:MAPBOX_NO_MODIFY_PATH = '1'
     Clear-Env 'MAPBOX_CLI_VERSION'
     Clear-Env 'MAPBOX_CLI_AUTH'
-    Clear-Env 'MAPBOX_TILESETS_CLI'
     Clear-Env 'MAPBOX_CLI_INSTALL_SOURCE'
     # A developer with either of these set in their own shell would otherwise
     # turn every marker case into a failure that looks like the marker broke.
@@ -1007,22 +1006,11 @@ try {
 
     # --- the Tilesets CLI --------------------------------------------------
 
-    Start-Case 'the Tilesets CLI is explained, not installed'
+    Start-Case 'the Tilesets CLI is not mentioned'
     New-CaseEnv 'tilesets'
     Invoke-Installer
     Expect-Status 0 'exits 0'
-    Expect-Out 'does not work natively here' 'says which command needs something else'
-    Expect-Out 'WSL' 'points at where it does work'
-    Expect-Out 'MAPBOX_TILESETS_CLI' 'names the override, as the CLI does'
-    Expect-NoOut 'pipx' 'does not offer a pip that cannot work here'
-
-    Start-Case 'MAPBOX_TILESETS_CLI is reported when it is already set'
-    New-CaseEnv 'tilesets-override'
-    $env:MAPBOX_TILESETS_CLI = 'C:\tools\tilesets.cmd'
-    Invoke-Installer
-    Expect-Status 0 'exits 0'
-    Expect-Out 'Tilesets CLI: C:\tools\tilesets.cmd' 'reports what it is pointed at'
-    Expect-NoOut 'does not work natively here' 'and does not explain it again'
+    Expect-NoOut 'Tilesets CLI' 'says nothing about it'
 
     # --- the coding agent skill ---------------------------------------------
     #

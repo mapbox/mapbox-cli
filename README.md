@@ -174,10 +174,12 @@ This uses `Invoke-WebRequest` and `Get-FileHash` because Windows PowerShell
 Use `latest` in place of the version for whatever is current. Each archive
 holds one file, the `mapbox` executable.
 
-The macOS builds are not code-signed with a Developer ID. `curl` attaches no
-quarantine flag, which is why the commands above run, but a download through
-a browser does, and Gatekeeper will refuse an unsigned binary that carries
-one. Clear it with `xattr -d com.apple.quarantine mapbox`.
+From 2.0.0 on, the macOS builds are signed with Mapbox's Developer ID and
+notarized by Apple, so Gatekeeper opens them even after a browser download.
+A bare binary can't carry a stapled ticket, so Gatekeeper checks the
+notarization online on the first launch. Earlier versions are unsigned: if a
+browser download of one is refused, clear its quarantine flag with
+`xattr -d com.apple.quarantine mapbox`.
 
 ### Build from source
 

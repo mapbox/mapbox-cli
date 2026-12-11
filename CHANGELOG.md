@@ -33,6 +33,10 @@ that may never merge. They are not releases and are not listed here.
 - **Breaking**: `install.sh` no longer offers to install the Python Tilesets
   CLI, and `install.ps1` no longer mentions it. `MAPBOX_INSTALL_TILESETS` is
   ignored.
+- **Breaking**: `--id` on a command that is not an API command
+  (`history show`, `auth profiles`, `config list` and the like) is now a
+  usage error, exit code 2. It used to be ignored: `history show --id x`
+  printed the newest run as if it were `x`.
 - The `mapbox · v<version>` banner is no longer printed when stdout is
   captured or redirected, as in `id=$(mapbox …)` or `mapbox … > file`,
   only when both stdout and stderr are a terminal. It is on stderr, so
@@ -122,10 +126,6 @@ that may never merge. They are not releases and are not listed here.
   text, followed by a `Docs:` link, instead of the whole Markdown page with
   its headings, tables and curl examples (`geocoder batch` was 113 lines).
   `--schema` still carries the full description.
-- `--id` on a command that is not an API command (`history show`,
-  `auth profiles`, `config list` and the like) is now a usage error, exit
-  code 2. It used to be ignored: `history show --id x` printed the newest
-  run as if it were `x`.
 - `--schema`: `env` and `default` are filled for every argument, including
   the ones read by hand (`--timeout`, `--output`, `--no-color`, `--profile`,
   `workflow install --repo`/`--ref`), which only mentioned them in their

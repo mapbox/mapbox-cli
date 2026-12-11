@@ -408,7 +408,7 @@ fn dispatch(
     {
         return output::emit(
             mode,
-            &empty_success_text(op, matches),
+            &empty_success_text(op, matches, status.as_u16()),
             serde_json::json!({
                 "ok": true,
                 "status": status.as_u16(),
@@ -1431,12 +1431,11 @@ fn no_place_resolved(op: &Operation, json: &serde_json::Value) -> Result<()> {
 
 /// What to say when a successful response carries no body.
 ///
-/// The HTTP method is all we have to go on: generated commands share one
-/// code path, so a 204 looks the same whether a style was deleted or a
-/// folder renamed. Naming the resource makes the line worth reading — the
+/// Generated commands share one code path, so a 204 looks the same whether
+/// a style was deleted or a folder renamed. Naming the resource makes the line worth reading — the
 /// last path parameter identifies it, while the earlier ones just scope it
 /// (`{username}`, then `{style_id}`, then `{icon_name}`).
-fn empty_success_text(op: &Operation, matches: &ArgMatches) -> String {
+fn empty_success_text(op: &Operation, matches: &ArgMatches, status: u16) -> String {
     let subject = op
         .path_params
         .iter()
@@ -1445,9 +1444,11 @@ fn empty_success_text(op: &Operation, matches: &ArgMatches) -> String {
         .cloned();
 
     // `DELETE …/{id}/recipe` deletes the recipe, not `{id}`, and a line
-    // naming only the id reads as the bigger delete.
+    // naming only the id reads as the bigger delete. Only on a 204: an empty
+    // 200 from `sprites delete-batch` (`…/{style_id}/sprite`) removed some
+    // icons, not the sprite.
     let subject = match (subject, trailing_literal(&op.path_template)) {
-        (Some(id), Some(part)) if op.method.eq_ignore_ascii_case("DELETE") => {
+        (Some(id), Some(part)) if op.method.eq_ignore_ascii_case("DELETE") && status == 204 => {
             Some(format!("the {part} of {id}"))
         }
         (subject, _) => subject,
@@ -2302,7 +2303,7 @@ mod tests {
     }
 
     /// The line a real command prints for an empty success.
-    fn empty_success_text_for(service: &str, args: &[&str]) -> String {
+    fn empty_success_text_for(service: &str, args: &[&str], status: u16) -> String {
         let svc = crate::spec::effective_services()
             .expect("the bundled specs parse")
             .into_iter()
@@ -2322,7 +2323,7 @@ mod tests {
             .iter()
             .find(|op| op.command_path == path)
             .expect("the operation");
-        super::empty_success_text(op, matches)
+        super::empty_success_text(op, matches, status)
     }
 
     /// A delete of one part of a resource names the part, so it does not
@@ -2330,16 +2331,31 @@ mod tests {
     #[test]
     fn deleting_part_of_a_resource_names_the_part() {
         assert_eq!(
-            empty_success_text_for("tilesets", &["delete-recipe", "trees"]),
+            empty_success_text_for("tilesets", &["delete-recipe", "trees"], 204),
             "Deleted the recipe of trees."
         );
         assert_eq!(
-            empty_success_text_for("styles", &["draft", "delete", "ckstyle1"]),
+            empty_success_text_for("styles", &["draft", "delete", "ckstyle1"], 204),
             "Deleted the draft of ckstyle1."
         );
         assert_eq!(
-            empty_success_text_for("tilesets", &["delete", "trees"]),
+            empty_success_text_for("tilesets", &["delete", "trees"], 204),
             "Deleted trees."
+        );
+    }
+
+    /// `sprites delete-batch` sends a `DELETE` to `…/{style_id}/sprite` with
+    /// the icons to remove in its body. An empty 200 from it must not say the
+    /// sprite went.
+    #[test]
+    fn an_empty_200_from_a_partial_delete_names_only_the_id() {
+        assert_eq!(
+            empty_success_text_for(
+                "sprites",
+                &["delete-batch", "ckstyle1", "--data", r#"["marker"]"#],
+                200
+            ),
+            "Deleted ckstyle1."
         );
     }
 

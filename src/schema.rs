@@ -36,7 +36,7 @@ pub const ARG: &str = "schema";
 /// Bumped when a field changes meaning or leaves. Adding a field is not a
 /// bump: a consumer that ignores unknown keys is unaffected, and one that
 /// does not was never going to survive a new operation either.
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 /// Said once at the top rather than repeated on every command, because it is
 /// true of every command and the alternative is sixty copies of one sentence.

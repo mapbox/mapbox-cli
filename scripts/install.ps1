@@ -22,8 +22,7 @@
 #     variable or function of ours outlives the install, and so the preference
 #     variables set below are undone when it ends.
 #   * Nothing here may read stdin, for the reason install.sh may not: piped
-#     into `iex` there is no prompt to answer. Nothing is asked - the one
-#     question install.sh has, the Tilesets CLI, has no Windows answer.
+#     into `iex` there is no prompt to answer. Nothing is asked.
 #   * It is served, not run from the repo. Mapbox's release pipeline
 #     substitutes __MAPBOX_CLI_BASE_URL__ for the channel's own URL before
 #     uploading this file, so anything new that differs per channel has to go
@@ -695,24 +694,6 @@ Windows 11 on Arm has and Windows 10 on Arm does not.
             Write-Host '    installed. A terminal that was already open can still resolve the old one:'
             Write-Host '    Restart it, and Get-Command mapbox says which file it would run. This script'
             Write-Host '    did not touch the other copy.'
-        }
-
-        # --- the Tilesets CLI ----------------------------------------------
-        #
-        # install.sh offers to install it here. There is nothing to offer on
-        # Windows: `mapbox tilesets-cli` forwards to the Python package
-        # mapbox-tilesets, which is macOS and Linux only. This says what
-        # `launch_failed` in src/tilesets_cli.rs says when it is reached on
-        # Windows; keep the two in step.
-
-        if ($env:MAPBOX_TILESETS_CLI) {
-            Write-Ok "Found Tilesets CLI: $env:MAPBOX_TILESETS_CLI (MAPBOX_TILESETS_CLI)"
-        } else {
-            Write-Skip 'Tilesets CLI skipped: only the mapbox tilesets-cli command needs it, and it does not work natively here.'
-            Write-Host '    Run that command from WSL, or point the CLI at a tilesets of your own,'
-            Write-Host '    such as a wrapper that shells into WSL:'
-            Write-Host ''
-            Write-Host "        `$env:MAPBOX_TILESETS_CLI = 'C:\path\to\tilesets.cmd'"
         }
 
         # --- Coding agent skill ----------------------------------------------

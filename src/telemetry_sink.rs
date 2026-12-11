@@ -98,7 +98,6 @@ impl HttpSink {
             .env(SEND_ENV, "1")
             .env(URL_ENV, &self.url)
             .env_remove(auth::CLAP_TOKEN_ENV)
-            .env_remove("MapboxAccessToken")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());

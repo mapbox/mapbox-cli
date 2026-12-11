@@ -640,8 +640,8 @@ mod tests {
         (
             "issues.tsv",
             include_str!("../tests/fixtures/commands_search/issues.tsv"),
-            44,
-            61,
+            42,
+            57,
         ),
         (
             "docs.tsv",

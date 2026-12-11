@@ -24,11 +24,11 @@ add svg icons to my style	mapbox sprites upload|mapbox sprites upload-batch	huma
 add a whole folder of svg icons at once	mapbox sprites upload-batch	human	https://docs.mapbox.com/style-spec/reference/sprite.md
 which fontstacks can i use for labels	mapbox fonts list	human	https://docs.mapbox.com/api/maps/fonts/
 remove a font i uploaded by mistake	mapbox fonts delete	human	https://docs.mapbox.com/api/maps/fonts/
-turn populated places data into vector tiles	mapbox tilesets-cli	human	https://docs.mapbox.com/help/tutorials/get-started-mts-and-tilesets-cli.md
-check a recipe is valid before using it	mapbox tilesets-cli|mapbox tilesets validate-recipe	human	https://pypi.org/project/mapbox-tilesets/1.5.0
-why did my tileset fail to publish	mapbox tilesets-cli|mapbox tilesets get-job|mapbox tilesets list-jobs	human	https://docs.mapbox.com/mapbox-tiling-service/guides/errors/
-find out which source features were dropped	mapbox tilesets-cli	human	https://docs.mapbox.com/mapbox-tiling-service/guides/frequentlyaskedquestions.md
-pick the minimum and maximum zoom for my tiles	mapbox tilesets-cli	human	https://docs.mapbox.com/mapbox-tiling-service/examples/basic-recipe-using-zoom-levels/
+turn populated places data into vector tiles	mapbox datasources upload|mapbox tilesets create|mapbox tilesets publish	human	https://docs.mapbox.com/help/tutorials/get-started-mts-and-tilesets-cli.md
+check a recipe is valid before using it	mapbox tilesets validate-recipe	human	https://pypi.org/project/mapbox-tilesets/1.5.0
+why did my tileset fail to publish	mapbox tilesets get-job|mapbox tilesets list-jobs	human	https://docs.mapbox.com/mapbox-tiling-service/guides/errors/
+find out which source features were dropped	mapbox tilesets get-job	human	https://docs.mapbox.com/mapbox-tiling-service/guides/frequentlyaskedquestions.md
+pick the minimum and maximum zoom for my tiles	mapbox tilesets update-recipe	human	https://docs.mapbox.com/mapbox-tiling-service/examples/basic-recipe-using-zoom-levels/
 which poi and building layers are within 30 meters of a point	mapbox tilesets query	human	https://docs.mapbox.com/api/maps/tilequery.md
 get the nearest features from a tileset around a location	mapbox tilesets query	human	https://docs.mapbox.com/android/java/guides/services/tilequery/
 make a token that only works on my website	-	none	https://docs.mapbox.com/help/dive-deeper/access-tokens/

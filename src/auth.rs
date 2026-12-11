@@ -644,20 +644,11 @@ pub fn token_account(token: &str) -> Option<String> {
     json["u"].as_str().map(str::to_owned)
 }
 
-/// Environment variables carrying a token, in resolution order.
-///
-/// `MAPBOX_ACCESS_TOKEN` is the one clap binds `--token` to. `MapboxAccessToken`
-/// is a legacy alias the Tilesets CLI also reads: it has to be checked here
-/// too, or setting `MAPBOX_ACCESS_TOKEN` ourselves would silently outrank a
-/// token the user had already provided under the other name.
-const TOKEN_ENV_VARS: [&str; 2] = ["MAPBOX_ACCESS_TOKEN", "MapboxAccessToken"];
-
-/// The variable clap binds `--token` to, and so the only one of
-/// [`TOKEN_ENV_VARS`] that reaches a generic service command. Named here and
-/// used by `main.rs` rather than repeated as a literal, so the two cannot
-/// drift: `auth whoami` reports this variable as the one in play, and would
-/// be wrong the moment the arg bound a different one.
-pub const CLAP_TOKEN_ENV: &str = TOKEN_ENV_VARS[0];
+/// The variable clap binds `--token` to. Named here and used by `main.rs`
+/// rather than repeated as a literal, so the two cannot drift: `auth whoami`
+/// reports this variable as the one in play, and would be wrong the moment
+/// the arg bound a different one.
+pub const CLAP_TOKEN_ENV: &str = "MAPBOX_ACCESS_TOKEN";
 
 /// The token typed on the command line, as distinct from one clap picked up
 /// from `MAPBOX_ACCESS_TOKEN` via the `token` arg's `.env()` fallback.
@@ -670,16 +661,6 @@ pub fn typed_token(matches: &clap::ArgMatches) -> Option<String> {
         .flatten()
 }
 
-/// The token the environment already provides, with the variable it came from.
-pub fn environment_token() -> Option<(&'static str, String)> {
-    TOKEN_ENV_VARS.iter().find_map(|name| {
-        std::env::var(name)
-            .ok()
-            .filter(|value| !value.is_empty())
-            .map(|value| (*name, value))
-    })
-}
-
 /// The warning to print when an environment token shadows a different
 /// account's stored login, or `None` when there's nothing to say.
 ///
@@ -690,10 +671,7 @@ pub fn environment_token() -> Option<(&'static str, String)> {
 /// anything resembling an auth error. Keep the precedence; drop the silence.
 ///
 /// Pure, so the decision is testable without a real config dir or environment.
-/// `remedy` is the literal invocation to suggest. It differs per command
-/// because `mapbox`'s globals are positional for the `tilesets-cli` proxy:
-/// everything after that subcommand name is forwarded to `tilesets`, so
-/// `--use-login` only acts on us if it comes before it.
+/// `remedy` is the literal invocation to suggest.
 pub fn shadowed_login_warning(
     env_var: &str,
     env_token: &str,
@@ -710,19 +688,6 @@ pub fn shadowed_login_warning(
              `{remedy}` (or unset {env_var}) to use your login instead."
         )
     })
-}
-
-/// Prints [`shadowed_login_warning`] to stderr when it applies.
-pub fn warn_if_environment_token_shadows_login(profile: Option<&str>, remedy: &str) {
-    let Some((env_var, env_token)) = environment_token() else {
-        return;
-    };
-    let stored = load_credentials(profile);
-    let logged_in_as = stored.as_ref().and_then(|c| c.username.as_deref());
-
-    if let Some(warning) = shadowed_login_warning(env_var, &env_token, logged_in_as, remedy) {
-        eprintln!("{warning}");
-    }
 }
 
 fn token_needs_refresh(token: &str) -> bool {
@@ -1203,26 +1168,6 @@ pub(crate) fn token_usage(token: &str) -> Option<&str> {
     (!rest.is_empty() && matches!(usage, "pk" | "sk" | "tk")).then_some(usage)
 }
 
-/// Says that `MapboxAccessToken` is set but reaches only the Tilesets proxy.
-///
-/// The alias is real — `tilesets_cli` reads it because the Tilesets CLI does —
-/// but clap binds `--token` to [`CLAP_TOKEN_ENV`] alone. So a token exported
-/// under the old name and nothing else authenticates `mapbox tilesets-cli` as
-/// one account while every other command uses a stored login as another, and
-/// neither half of that is visible from either. Silent only when
-/// [`CLAP_TOKEN_ENV`] is set too: then both halves read the same variable and
-/// there is no divergence to warn about.
-fn legacy_alias_note(legacy_set: bool, clap_saw_environment: bool, winner: &str) -> Option<String> {
-    (legacy_set && !clap_saw_environment).then(|| {
-        format!(
-            "Note: {} is set, but only `mapbox tilesets-cli` reads it — every other \
-             command uses the {winner} above. Export {} instead for one answer \
-             everywhere.",
-            TOKEN_ENV_VARS[1], CLAP_TOKEN_ENV,
-        )
-    })
-}
-
 /// The resolved answer, ready to render either way.
 struct Identity<'a> {
     source: TokenSource,
@@ -1539,14 +1484,6 @@ pub fn whoami(
         ) {
             eprintln!("{warning}");
         }
-    }
-
-    if let Some(note) = legacy_alias_note(
-        std::env::var_os(TOKEN_ENV_VARS[1]).is_some_and(|value| !value.is_empty()),
-        source == TokenSource::Environment,
-        source.as_str(),
-    ) {
-        eprintln!("{note}");
     }
 
     let identity = Identity {
@@ -2696,21 +2633,6 @@ mod tests {
         assert!(warning.contains("MAPBOX_ACCESS_TOKEN"), "{warning}");
     }
 
-    /// The variable is named in the warning because it is the thing to unset,
-    /// and the legacy spelling is the one people forget they have.
-    #[test]
-    fn the_warning_names_whichever_variable_is_set() {
-        let warning = shadowed_login_warning(
-            "MapboxAccessToken",
-            &token_for_account("other"),
-            Some("me"),
-            "mapbox --use-login ...",
-        )
-        .expect("a mismatch should warn");
-
-        assert!(warning.contains("MapboxAccessToken"), "{warning}");
-    }
-
     #[test]
     fn matching_accounts_are_not_worth_mentioning() {
         assert!(shadowed_login_warning(
@@ -2860,27 +2782,6 @@ mod tests {
 
         // No variable was read, so none is named.
         assert_eq!(identity.json()["env_var"], Value::Null);
-    }
-
-    /// Both halves of the alias problem are invisible from either side: the
-    /// proxy authenticates as one account and everything else as another,
-    /// with nothing on screen to say so.
-    #[test]
-    fn the_legacy_alias_is_only_worth_a_note_when_it_diverges() {
-        let note = legacy_alias_note(true, false, "login").expect("a divergence to report");
-        assert!(note.contains(TOKEN_ENV_VARS[1]), "{note}");
-        assert!(note.contains("tilesets-cli"), "{note}");
-        assert!(note.contains(CLAP_TOKEN_ENV), "{note}");
-        assert!(
-            note.contains("login"),
-            "the note has to name what the other commands use instead: {note}"
-        );
-
-        assert!(
-            legacy_alias_note(true, true, "environment").is_none(),
-            "with both variables set every command reads the same one"
-        );
-        assert!(legacy_alias_note(false, false, "login").is_none());
     }
 
     /// `mapbox auth whoami && ...` has to mean what it looks like, and the

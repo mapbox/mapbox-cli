@@ -22,6 +22,15 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- **Breaking**: `mapbox tilesets-cli` removed, replaced by the native
+  `mapbox tilesets` and `mapbox datasources` commands. Running it fails with
+  the `usage` error code and exit code 2, and points to those two commands
+  and their `--help`. `--schema` no longer has the `passthrough` kind or the
+  `forwards_to` and `note` fields, which only this command used, and
+  `auth whoami` no longer notes `MapboxAccessToken`, since nothing reads it.
+- **Breaking**: `install.sh` no longer offers to install the Python Tilesets
+  CLI, and `install.ps1` no longer mentions it. `MAPBOX_INSTALL_TILESETS` is
+  ignored.
 - The `mapbox · v<version>` banner is no longer printed when stdout is
   captured or redirected, as in `id=$(mapbox …)` or `mapbox … > file`,
   only when both stdout and stderr are a terminal. It is on stderr, so

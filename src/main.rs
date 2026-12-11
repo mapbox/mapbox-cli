@@ -66,7 +66,6 @@ mod spec;
 mod telemetry;
 mod telemetry_event;
 mod telemetry_sink;
-mod tilesets_cli;
 mod uninstall;
 mod update_check;
 mod validate_geojson;
@@ -940,8 +939,7 @@ fn build_app(specs: &[ServiceSpec]) -> Command {
 
     app = app.subcommand(account_usage::command());
 
-    app = app.subcommand(workflow::command());
-    app.subcommand(tilesets_cli::command())
+    app.subcommand(workflow::command())
 }
 
 /// Every command in `cmd` that can be run, paired with the path of names
@@ -1036,9 +1034,6 @@ fn main() -> ExitCode {
 /// The exit code is returned as a number rather than an `ExitCode`, which
 /// cannot be read back, so `main` can record it.
 fn cli() -> u8 {
-    // Kept whole for the pre-parse fallback: `escape_passthrough_args`
-    // rewrites the line for clap, and a failure needs to see what the caller
-    // actually typed.
     let raw_argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
 
     let specs: Vec<ServiceSpec> = match spec::effective_services() {
@@ -1073,23 +1068,31 @@ fn cli() -> u8 {
     // Last, once the tree is complete: the grouped command list and the
     // options section are rendered from it.
     app = help_layout::apply(app);
-    let argv = tilesets_cli::escape_passthrough_args(&app, raw_argv.clone());
     // Parsing consumes the tree, and `--schema` still has to read it
     // afterwards — so the parse gets the copy and `app` stays whole.
-    let matches = match help_layout::for_parsing(app.clone()).try_get_matches_from(argv.clone()) {
+    let matches = match help_layout::for_parsing(app.clone()).try_get_matches_from(raw_argv.clone())
+    {
         Ok(matches) => matches,
         // The ordinary way `--schema` arrives: as a line clap has just
         // refused, because naming a command is not the same as supplying
         // what running it would need. `schema::requested` offers the line to
         // a copy of the tree that requires nothing, and lets clap — not a
         // scan of argv — say whether `--schema` was really what was written.
-        Err(e) => match schema::requested(&app, argv) {
-            Some(matches) => return emit_schema(&app, &specs, &matches),
-            None => {
+        Err(e) => {
+            if let Some(removed) = deprecation::removed(&e, &help_layout::for_parsing(app.clone()))
+            {
                 run_record::set_unparsed(&app, &raw_argv, e.kind());
-                return report_parse_result(e, &raw_argv);
+                output::emit_error(Mode::early(&raw_argv), &removed.into());
+                return 2;
             }
-        },
+            match schema::requested(&app, raw_argv.clone()) {
+                Some(matches) => return emit_schema(&app, &specs, &matches),
+                None => {
+                    run_record::set_unparsed(&app, &raw_argv, e.kind());
+                    return report_parse_result(e, &raw_argv);
+                }
+            }
+        }
     };
 
     if let Err(e) = commands::check_query(&matches) {
@@ -1436,19 +1439,12 @@ fn help_for_missing_subcommand(message: &str, argv: &[std::ffi::OsString]) -> Op
 }
 
 /// The command as it was typed, minus `mapbox`: `styles get`,
-/// `styles draft get`, `auth whoami`, `tilesets-cli`.
+/// `styles draft get`, `auth whoami`.
 ///
 /// Down to the leaf, which is two levels for most commands and three for a
-/// nested one (`styles draft get`). `tilesets-cli` is answered before the
-/// walk starts rather than walked: clap hands its forwarded arguments back as
-/// subcommands of their own, and the deprecation table would be asked about
-/// `tilesets-cli upload` and find nothing.
+/// nested one (`styles draft get`).
 fn typed_path(matches: &ArgMatches) -> Option<String> {
     let (top, rest) = matches.subcommand()?;
-    if top == tilesets_cli::COMMAND {
-        return Some(top.to_string());
-    }
-
     let mut path = vec![top.to_string()];
     let mut current = rest;
     while let Some((name, sub)) = current.subcommand() {
@@ -1499,47 +1495,6 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
     }
 
     match matches.subcommand() {
-        // Ahead of the generic service arm, which would otherwise catch this
-        // as an unknown service. `tilesets` makes its own HTTP calls, so the
-        // only thing it needs from us is a token — resolved the way every
-        // other command resolves one, then injected into its environment
-        // rather than its argv (see `tilesets_cli`'s module docs for why).
-        Some((tilesets_cli::COMMAND, tilesets_matches)) => {
-            tilesets_cli::warn_output_ignored(matches);
-            tilesets_cli::warn_yes_ignored(matches);
-            let token = tilesets_cli::token_for_child(matches, use_login, || {
-                auth::load_fresh_credentials(debug, profile).map(|c| c.access_token)
-            });
-            if use_login && token.is_none() {
-                return Err(no_stored_credentials(profile));
-            }
-            match &token {
-                Some(tilesets_cli::ChildToken::Flag(t)) => {
-                    run_record::set_token(auth::TokenSource::Flag, t)
-                }
-                Some(tilesets_cli::ChildToken::Stored(t)) => {
-                    run_record::set_token(auth::TokenSource::Login, t)
-                }
-                None => {
-                    if let Some((_, t)) = auth::environment_token() {
-                        run_record::set_token(auth::TokenSource::Environment, &t);
-                    }
-                }
-            }
-            if token.is_none() {
-                // Falling through to whatever the environment holds. If that
-                // shadows a login for a different account, say so: the
-                // Tilesets API reports a wrong-account token as a bare
-                // "Not found", which points nowhere near the cause.
-                auth::warn_if_environment_token_shadows_login(
-                    profile,
-                    "mapbox --use-login tilesets-cli ...",
-                );
-            }
-            let forwarded = tilesets_cli::forwarded_args(tilesets_matches);
-            tilesets_cli::warn_about_misplaced_globals(&forwarded);
-            tilesets_cli::run(&forwarded, token, debug)?
-        }
         // Also ahead of the generic service arm, which would otherwise reach
         // its `expect("unknown service")` and panic. Nothing is loaded for it:
         // it reads the command tree already in memory and writes files, makes
@@ -3319,8 +3274,20 @@ mod tests {
         }
     }
 
-    /// The check above is vacuous while the table is empty, so this pins the
-    /// thing it relies on: that the set really is canonical names only, and
+    /// The removed command's error sends people to these.
+    #[test]
+    fn the_removed_commands_replacements_are_commands() {
+        let app = build_app(&bundled_specs());
+        for name in deprecation::REMOVED_COMMAND_REPLACEMENTS {
+            assert!(
+                app.find_subcommand(name).is_some(),
+                "`mapbox {name}` is not a command"
+            );
+        }
+    }
+
+    /// `every_deprecated_command_is_a_typeable_path` is vacuous while the
+    /// table is empty, so this pins the thing it relies on: that the set really is canonical names only, and
     /// really does reject the two shapes that look valid.
     #[test]
     fn the_typeable_paths_are_canonical_names_only() {
@@ -3331,7 +3298,6 @@ mod tests {
         // Three words, since a command path can nest.
         assert!(paths.contains(&"styles draft get".to_string()));
         assert!(paths.contains(&"auth whoami".to_string()));
-        assert!(paths.contains(&tilesets_cli::COMMAND.to_string()));
 
         // `status` is a visible alias of `whoami`; `styles` is a service and
         // `styles draft` a group, and neither can be typed on its own.

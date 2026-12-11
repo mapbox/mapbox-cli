@@ -181,11 +181,10 @@ fn environment_request() -> Option<String> {
 /// when clap has already refused to parse the line — never in place of it.
 /// It accepts the spellings clap does (`--output json`, `--output=json`,
 /// `-o json`, `-ojson`, `-o=json`) and stops at `--`, past which nothing is
-/// ours. It does not understand short-flag groups (`-do json`), it skips a
-/// non-UTF-8 argument rather than stopping at it, and it does not know that
-/// everything after `tilesets-cli` belongs to the child. Every one of those
-/// misreads resolves to `auto`, which is what reading nothing would have
-/// given — and all three only arise on a line clap already rejected, where a
+/// ours. It does not understand short-flag groups (`-do json`), and it
+/// skips a non-UTF-8 argument rather than stopping at it. Either misread
+/// resolves to `auto`, which is what reading nothing would have given — and
+/// both only arise on a line clap already rejected, where a
 /// best guess at the caller's intent beats ignoring what they wrote.
 fn requested_in_argv(argv: &[OsString]) -> Option<String> {
     let mut args = argv.iter().filter_map(|arg| arg.to_str());
@@ -538,7 +537,7 @@ mod tests {
     #[test]
     fn nothing_past_a_double_dash_is_ours() {
         assert_eq!(
-            requested_in_argv(&argv(&["mapbox", "tilesets-cli", "--", "-o", "json"])),
+            requested_in_argv(&argv(&["mapbox", "styles", "get", "--", "-o", "json"])),
             None
         );
     }

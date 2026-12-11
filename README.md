@@ -24,7 +24,6 @@ mapbox styles list
   - [Finding a command](#finding-a-command)
   - [Diagnostics and settings](#diagnostics-and-settings)
   - [Shell completion](#shell-completion)
-  - [Tileset CLI](#tileset-cli)
   - [Workflows (beta)](#workflows-beta)
 - [For AI agents](#for-ai-agents)
   - [Quick start: Mapbox agent setup](#quick-start-mapbox-agent-setup)
@@ -112,19 +111,15 @@ coding agent above or VS Code is installed, with the same rules: no terminal
 means no.
 Set `MAPBOX_CLI_NO_AGENT_SETUP=1` to skip both questions.
 
-On macOS and Linux, `install.sh` also offers to install the
-[Tilesets CLI](https://github.com/mapbox/tilesets-cli), which only
-`mapbox tilesets-cli` needs. `MAPBOX_INSTALL_TILESETS=yes` or `no` answers
-that question in advance; with no terminal, the answer is no. To install
-without being asked anything:
+To install without being asked anything:
 
 ```sh
-curl -fsSL https://cli.mapbox.com/install.sh | MAPBOX_CLI_NO_AGENT_SETUP=1 MAPBOX_INSTALL_TILESETS=no sh
+curl -fsSL https://cli.mapbox.com/install.sh | MAPBOX_CLI_NO_AGENT_SETUP=1 sh
 ```
 
 `install.sh` records each run in `~/.local/state/mapbox-cli/install.log`
 (under `$XDG_STATE_HOME` when that is set): every step, and the full output of
-each `mapbox` and Tilesets command it ran after installing the binary. The
+each `mapbox` command it ran after installing the binary. The
 previous run's log is kept as `install.log.1`.
 
 ### Download the archive yourself
@@ -201,8 +196,7 @@ cargo build --release
 mapbox uninstall
 ```
 
-Removes only the `mapbox` binary. Credentials, profiles, and the separate
-`tilesets` binary are untouched. Run
+Removes only the `mapbox` binary. Credentials and profiles are untouched. Run
 [`mapbox auth logout`](./docs/commands.md#mapbox-auth-logout) first if you
 want those gone too. Asks for confirmation like any destructive command
 (`--yes`/`MAPBOX_YES` skips it); `--dry-run` previews without deleting.
@@ -265,8 +259,7 @@ all, the same shape `mapbox usage` already has, see
 A command group is not the same thing as a spec file: which one an operation
 belongs to is decided per operation. So `sprites` and `tilesets` are each
 assembled from operations declared by the Styles, Tilesets API v2, Raster
-Tiles and Vector Tiles specs. `mapbox tilesets` is also unrelated to `mapbox tilesets-cli`,
-which proxies to the separate Python tool.
+Tiles and Vector Tiles specs.
 
 An operation can nest one level deeper where a group reads better, as in
 `mapbox styles draft get`, `draft update` and `draft delete`.
@@ -281,7 +274,6 @@ mapbox styles create --data '{"name": "My Style", "version": 8, ...}'
 Groups are assigned per operation, not per spec file, so `sprites` and
 `tilesets` each collect operations from several specs. A few nest one level
 deeper where that reads better, as in `mapbox styles draft get`.
-`mapbox tilesets` is unrelated to [`mapbox tilesets-cli`](#tileset-cli).
 
 [docs/commands.md](./docs/commands.md) lists every command with its
 parameters and sample output.
@@ -373,27 +365,6 @@ mapbox completion powershell >> $PROFILE
 It completes commands, subcommands and flags from this binary's own command
 tree, so it always matches the build that printed it. Values such as style
 IDs are not completed, since that would mean an API request mid-keystroke.
-
-### Tileset CLI
-
-```sh
-mapbox tilesets-cli list <USERNAME>
-mapbox tilesets-cli upload-source <USERNAME> <SOURCE_ID> data.geojson.ld
-```
-
-Forwards everything to the separately installed [Tilesets
-CLI](https://github.com/mapbox/tilesets-cli):
-
-```sh
-pipx install mapbox-tilesets       # Python 3.10+
-```
-
-For Tilesets API v2, use `mapbox tilesets`.
-
-It uses the same token as every other command. `--output` and `--yes` don't
-apply here; `tilesets` has its own flags, so use `--force`/`-f` for its
-prompts. If a tileset command answers for the wrong account,
-`mapbox auth whoami` shows which token is in play.
 
 ### Workflows (beta)
 

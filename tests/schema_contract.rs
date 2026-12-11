@@ -38,7 +38,6 @@ fn command() -> Command {
         .env("MAPBOX_INTERNAL_CLI_TOKEN_URL", "http://127.0.0.1:9/")
         .env("MAPBOX_INTERNAL_TOKENS_URL", "http://127.0.0.1:9/");
     cmd.env_remove("MAPBOX_ACCESS_TOKEN")
-        .env_remove("MapboxAccessToken")
         .env_remove("MAPBOX_USERNAME")
         .env_remove("MAPBOX_OUTPUT")
         .env("HOME", &home)
@@ -278,19 +277,20 @@ fn the_root_describes_the_whole_surface() {
         "mapbox styles list",
         "mapbox geocoder forward",
         "mapbox auth login",
-        "mapbox tilesets-cli",
     ] {
         assert!(
             listed.contains(&expected.to_string()),
             "{expected} is missing"
         );
     }
+    // Removed, and kept only to name its replacement when typed.
+    assert!(!listed.contains(&"mapbox tilesets-cli".to_string()));
 
     let kinds: Vec<&str> = commands(&value)
         .iter()
         .filter_map(|command| command["kind"].as_str())
         .collect();
-    for kind in ["api", "builtin", "passthrough"] {
+    for kind in ["api", "builtin"] {
         assert!(kinds.contains(&kind), "no command of kind {kind}");
     }
 }
@@ -514,7 +514,6 @@ fn a_token_never_reaches_the_output() {
     // the schema names the variables, never their values.
     let out = command()
         .env("MAPBOX_ACCESS_TOKEN", "sk.SENTINEL_ENV_TOKEN")
-        .env("MapboxAccessToken", "pk.SENTINEL_ALT_TOKEN")
         .env("MAPBOX_USERNAME", "sentinel-env-user")
         .args([
             "--token",
@@ -563,59 +562,6 @@ fn nothing_about_a_credential_is_resolved() {
     // assertion above mean anything.
     let refused = run(&["--profile", "../not-a-profile", "styles", "list"]);
     assert!(!refused.status.success());
-}
-
-/// Unix-only, because this is the one case here that actually spawns the
-/// child: proving the flag was forwarded means reading it back out of
-/// something that echoes its argv, and `/bin/echo` has no Windows
-/// counterpart — `echo` there is a `cmd` builtin, not an executable
-/// `MAPBOX_TILESETS_CLI` could name. Same reason `tilesets_cli_proxy.rs` is
-/// `#![cfg(unix)]` whole. The proxy is a no-op on Windows anyway: it forwards
-/// to a macOS/Linux Python package.
-#[cfg(unix)]
-#[test]
-fn the_passthrough_keeps_a_flag_written_after_its_name() {
-    // Everything after `tilesets-cli` belongs to the child, `--schema`
-    // included — that is what the schema's own `note` promises. The child
-    // here is `echo`, so the test never depends on `tilesets` being
-    // installed.
-    let out = command()
-        .env("MAPBOX_TILESETS_CLI", "/bin/echo")
-        .args(["tilesets-cli", "--schema"])
-        .output()
-        .expect("run mapbox");
-
-    assert!(
-        !stdout(&out).contains("schema_version"),
-        "the flag was intercepted"
-    );
-    assert!(
-        stdout(&out).contains("--schema"),
-        "the flag was not forwarded"
-    );
-    assert!(
-        stderr(&out).contains("Put it before the subcommand"),
-        "no hint about where it belongs: {}",
-        stderr(&out)
-    );
-}
-
-#[test]
-fn the_passthrough_is_described_when_the_flag_comes_first() {
-    // The spelling the note tells callers to use. The child must not run.
-    let out = command()
-        .env("MAPBOX_TILESETS_CLI", "/bin/echo")
-        .args(["--schema", "tilesets-cli"])
-        .output()
-        .expect("run mapbox");
-
-    assert!(out.status.success(), "{}", stderr(&out));
-    let value = json(&stdout(&out));
-    assert_eq!(value["target"], "mapbox tilesets-cli");
-
-    let command = &commands(&value)[0];
-    assert_eq!(command["kind"], "passthrough");
-    assert_eq!(command["forwards_to"], "tilesets");
 }
 
 /// Commands whose deprecation has already been looked at: the spec marks

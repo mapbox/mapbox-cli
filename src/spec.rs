@@ -2888,7 +2888,6 @@ paths:
             crate::completion::COMMAND,
             crate::uninstall::COMMAND,
             crate::account_usage::COMMAND,
-            crate::tilesets_cli::COMMAND,
         ] {
             assert!(
                 !effective.iter().any(|entry| entry.name == reserved),

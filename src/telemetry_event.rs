@@ -116,37 +116,6 @@ const FEATURE_TYPES: &[&str] = &[
 /// address is one too — `z`/`x`/`y` at zoom 18 pins about 150 m.
 const COORDINATES: &[&str] = &["lon", "lat", "longitude", "latitude", "x", "y", "z", "zoom"];
 
-/// The Python `tilesets` CLI's own commands (`mapbox_tilesets/scripts/cli.py`).
-/// A forwarded first word outside this list is recorded as `other`, since it
-/// is whatever the user typed.
-const TILESETS_COMMANDS: &[&str] = &[
-    "add-source",
-    "create",
-    "delete",
-    "delete-changeset",
-    "delete-source",
-    "estimate-area",
-    "job",
-    "jobs",
-    "list",
-    "list-activity",
-    "list-sources",
-    "publish",
-    "publish-changesets",
-    "status",
-    "tilejson",
-    "update",
-    "update-recipe",
-    "upload-changeset",
-    "upload-raster-source",
-    "upload-source",
-    "validate-recipe",
-    "validate-source",
-    "view-changeset",
-    "view-recipe",
-    "view-source",
-];
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub(crate) struct Param {
     name: String,
@@ -423,23 +392,12 @@ fn build(record: &Record, would_use: Option<&run_record::Token>) -> Event {
     }
 }
 
-const TILESETS: &str = crate::tilesets_cli::COMMAND;
-
 fn command_field(record: &Record) -> Option<Vec<String>> {
-    let first = record.command.first()?;
-    if first == TILESETS {
-        let mut command = vec![TILESETS.to_string()];
-        if let Some(word) = &record.tilesets_word {
-            command.push(tilesets_word(word).to_string());
-        }
-        return Some(command);
-    }
-    Some(clip_command(record.command.clone()))
+    (!record.command.is_empty()).then(|| clip_command(record.command.clone()))
 }
 
 /// Arguments of an executed command, as the schema allows them: the leaf's
-/// own, less [`NOT_PARAMS`], then the [`GLOBAL_PARAMS`]. `tilesets-cli`'s
-/// forwarded words are not arguments of this CLI and are never sent.
+/// own, less [`NOT_PARAMS`], then the [`GLOBAL_PARAMS`].
 fn params(record: &Record) -> Vec<Param> {
     if record.invocation != Some(Invocation::Execute) {
         return vec![];
@@ -596,14 +554,6 @@ fn sum(total: Option<u64>, more: Option<u64>) -> Option<u64> {
         (Some(a), Some(b)) => Some(a.saturating_add(b)),
         (a, b) => a.or(b),
     }
-}
-
-fn tilesets_word(word: &str) -> &str {
-    TILESETS_COMMANDS
-        .iter()
-        .find(|known| **known == word)
-        .copied()
-        .unwrap_or("other")
 }
 
 fn clip_command(path: Vec<String>) -> Vec<String> {
@@ -1101,12 +1051,6 @@ mod tests {
             unlisted.is_empty(),
             "numeric location parameters not in COORDINATES: {unlisted:?}"
         );
-    }
-
-    #[test]
-    fn an_unknown_tilesets_word_is_other() {
-        assert_eq!(tilesets_word("upload-source"), "upload-source");
-        assert_eq!(tilesets_word("my-secret-tileset"), "other");
     }
 
     #[test]

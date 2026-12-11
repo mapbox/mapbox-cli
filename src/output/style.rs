@@ -35,8 +35,7 @@ static TURNED_OFF: AtomicBool = AtomicBool::new(false);
 /// Help and usage errors are rendered during the parse, so by the time
 /// matches say `--no-color` they have already been printed. This reads the
 /// line the way `Mode::early` reads `--output`: up to `--`, past which
-/// nothing is ours. An argument meant for `tilesets-cli` that happens to be
-/// `--no-color` turns ours off too, which costs only color.
+/// nothing is ours.
 pub fn requested_off(argv: &[OsString]) -> bool {
     let flag = format!("--{NO_COLOR_ARG}");
     argv.iter()
@@ -213,7 +212,12 @@ mod tests {
         assert!(requested_off(&argv(&["--no-color", "--help"])));
         assert!(requested_off(&argv(&["styles", "list", "--no-color"])));
         assert!(!requested_off(&argv(&["styles", "list"])));
-        assert!(!requested_off(&argv(&["tilesets-cli", "--", "--no-color"])));
+        assert!(!requested_off(&argv(&[
+            "styles",
+            "get",
+            "--",
+            "--no-color"
+        ])));
         assert!(!requested_off(&argv(&["--no-colors"])));
     }
 

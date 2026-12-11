@@ -1,4 +1,4 @@
-//! `mapbox datasources upload`: sends a file to a datasource, creating the
+//! `mapbox db datasources upload`: sends a file to a datasource, creating the
 //! datasource first if it doesn't exist.
 //!
 //! The file goes up as a `type=singlepart` upload: one request that carries
@@ -32,7 +32,9 @@ use crate::remedy::{self, Remedy};
 use crate::spec::{Operation, ServiceSpec};
 use crate::wait::{self, Check, Follow};
 
-pub const SERVICE: &str = "datasources";
+pub const SERVICE: &str = "db";
+/// The command group under [`SERVICE`] the datasources operations are in.
+pub const GROUP: &str = "datasources";
 pub const COMMAND: &str = "upload";
 
 const ID_ARG: &str = "id";
@@ -92,7 +94,7 @@ impl<'a> Steps<'a> {
         let find = |name: &str| {
             svc.operations
                 .iter()
-                .find(|op| op.command_path.len() == 1 && op.command_path[0] == name)
+                .find(|op| op.command_path == [GROUP, name])
         };
         Some(Steps {
             get: find("get")?,
@@ -128,7 +130,7 @@ pub fn command(svc: &ServiceSpec) -> Option<Command> {
                  The file is sent in one request, which commits the upload. Files up to \
                  {MAX_FILE_SIZE_MIB} MiB are accepted. The command then waits until the API has \
                  ingested it; with `--no-wait` it returns at once, and \
-                 `mapbox datasources upload-status` reports on the ingestion.\n\n\
+                 `mapbox db datasources upload-status` reports on the ingestion.\n\n\
                  The format is read from the file itself: GeoJSON or line-delimited GeoJSON, \
                  gzip-compressed or not, or another common geospatial format such as KML, GPX \
                  or FlatGeobuf."
@@ -443,7 +445,7 @@ fn status_command(id: &str, upload_id: &str, username: Option<&str>) -> Option<S
             .map(|username| format!(" --username {}", remedy::shell_quoted(username)))
             .unwrap_or_default();
         format!(
-            "mapbox {SERVICE} upload-status {} {}{account}",
+            "mapbox {SERVICE} {GROUP} upload-status {} {}{account}",
             remedy::shell_quoted(id),
             remedy::shell_quoted(upload_id)
         )
@@ -469,7 +471,7 @@ pub fn failure(state: &Value, id: Option<&str>, username: Option<&str>) -> Optio
         other => other.to_string(),
     };
     let fix = if status == "retry" {
-        "Nothing was ingested. The API calls this error transient: running `mapbox datasources \
+        "Nothing was ingested. The API calls this error transient: running `mapbox db datasources \
          upload` again starts a new upload."
     } else {
         "Nothing was ingested. The API calls this error unrecoverable, so uploading the same \
@@ -614,7 +616,7 @@ fn parse_state(answer: Answer) -> Result<Value> {
 }
 
 fn get_command(id: &str) -> String {
-    format!("mapbox {SERVICE} get {id}")
+    format!("mapbox {SERVICE} {GROUP} get {id}")
 }
 
 /// The file's size, refusing what can't be uploaded before anything is sent.
@@ -978,7 +980,7 @@ fn describe(mode: Mode, path: &Path, size: u64, planned: &[Planned]) -> Result<(
         &text,
         json!({
             "dry_run": true,
-            "command": format!("{SERVICE} {COMMAND}"),
+            "command": format!("{SERVICE} {GROUP} {COMMAND}"),
             "file": path.display().to_string(),
             "bytes": size,
             "requests": requests,
@@ -1201,7 +1203,7 @@ mod tests {
     }
 
     fn get_action() -> String {
-        "mapbox datasources get earthquakes".to_string()
+        "mapbox db datasources get earthquakes".to_string()
     }
 
     #[test]
@@ -1489,9 +1491,9 @@ mod tests {
         assert!(cli
             .fix
             .expect("a fix")
-            .contains("running `mapbox datasources upload` again starts a new upload"));
+            .contains("running `mapbox db datasources upload` again starts a new upload"));
         assert!(cli.next_actions.contains(&format!(
-            "mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user"
+            "mapbox db datasources upload-status earthquakes {UPLOAD_ID} --username user"
         )));
         server.join().expect("the server thread");
         let _ = std::fs::remove_file(path);
@@ -1553,7 +1555,7 @@ mod tests {
             .expect("a fix")
             .contains("committed with the first 10 bytes"));
         assert!(cli.next_actions.contains(&format!(
-            "mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user"
+            "mapbox db datasources upload-status earthquakes {UPLOAD_ID} --username user"
         )));
         let seen = server.join().expect("the server thread");
         assert_eq!(seen[1].body.len(), 10);
@@ -1602,7 +1604,7 @@ mod tests {
         assert_eq!(
             cli.next_actions,
             [format!(
-                "mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user"
+                "mapbox db datasources upload-status earthquakes {UPLOAD_ID} --username user"
             )]
         );
         let _ = std::fs::remove_file(path);
@@ -1627,7 +1629,7 @@ mod tests {
         assert_eq!(
             cli.next_actions.last().map(String::as_str),
             Some(
-                format!("mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user --wait").as_str()
+                format!("mapbox db datasources upload-status earthquakes {UPLOAD_ID} --username user --wait").as_str()
             )
         );
         let _ = std::fs::remove_file(path);
@@ -1644,7 +1646,7 @@ mod tests {
         assert_eq!(
             cli.next_actions,
             [format!(
-                "mapbox datasources upload-status earthquakes {UPLOAD_ID} --username user --wait"
+                "mapbox db datasources upload-status earthquakes {UPLOAD_ID} --username user --wait"
             )]
         );
         let _ = std::fs::remove_file(path);

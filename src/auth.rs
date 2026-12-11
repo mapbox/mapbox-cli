@@ -2347,7 +2347,7 @@ mod tests {
             "statistics:read",
             "styles:download",
             "user-feedback:write",
-            // `datasources`, and most Tilesets API v2 calls.
+            // `db datasources`, and most Tilesets API v2 calls.
             "datasources:list",
             "datasources:read",
             "datasources:write",

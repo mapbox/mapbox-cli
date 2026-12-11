@@ -23,7 +23,7 @@ that may never merge. They are not releases and are not listed here.
 ## Unreleased
 
 - **Breaking**: `mapbox tilesets-cli` removed, replaced by the native
-  `mapbox tilesets` and `mapbox datasources` commands. Running it fails with
+  `mapbox tilesets` and `mapbox db datasources` commands. Running it fails with
   the `usage` error code and exit code 2, and points to those two commands
   and their `--help`. `--schema` no longer has the `passthrough` kind or the
   `forwards_to` and `note` fields, which only this command used, and
@@ -37,7 +37,7 @@ that may never merge. They are not releases and are not listed here.
   scripts are unaffected; a sequence of captured runs no longer leaves a
   row of empty banners on the screen.
 - `tilesets quote-publish`, `tilesets publish`, `tilesets get-job`,
-  `datasources upload` and `datasources upload-status` take `--wait`,
+  `db datasources upload` and `db datasources upload-status` take `--wait`,
   `--no-wait` and `--wait-timeout` to wait for the server to finish.
   `quote-publish` and `upload` wait by default; the other three don't.
   Only the final state goes to stdout, so `-o json` is still one
@@ -47,13 +47,13 @@ that may never merge. They are not releases and are not listed here.
   job that fails with the new `job_failed`. All five commands are new in
   this release, so no shipped behavior changes.
 - `--help` for a command that takes a JSON `--data` body, such as
-  `tilesets create`, `tilesets update-recipe` or `datasources create`, now
+  `tilesets create`, `tilesets update-recipe` or `db datasources create`, now
   lists the body's fields with their types, whether each is required and
   its limits, followed by the spec's example body when it has one. In
   `--schema`, that command's `data` argument gains `body_schema`, the
   body's JSON Schema, and `example`. Commands without `--data` are
   unchanged.
-- New `mapbox datasources upload <id> <file>` uploads a file to a
+- New `mapbox db datasources upload <id> <file>` uploads a file to a
   datasource, creating the datasource first if it doesn't exist. The file
   goes up in one request, which commits it, and the upload's state is
   printed. Files up to 300 MiB are accepted; a larger one fails with the
@@ -62,13 +62,14 @@ that may never merge. They are not releases and are not listed here.
   `failed` or `retry` exits with the new error code `upload_failed`, a file
   that changed size while it was sent with `file_changed`, and a 2xx answer
   it can't use with `unexpected_response`.
-- New `mapbox datasources validate-geojson` checks GeoJSON from a file or
+- New `mapbox db datasources validate-geojson` checks GeoJSON from a file or
   stdin before an upload, against RFC 7946 and the formats the Datasources
   API reads. At the first invalid feature it exits 1 with `invalid_geojson`.
   It runs locally, with no token. No existing command changes.
-- New `mapbox datasources` command group, on the Interlaken API: `list`,
-  `get`, `create`, `get-version`, `set-branch`, `delete-branch` and
-  `upload-status`. `mapbox auth login` now also asks for the
+- New `mapbox db` command group for the Interlaken API, with its
+  `datasources` commands: `list`, `get`, `create`, `get-version`,
+  `set-branch`, `delete-branch` and `upload-status`, typed
+  `mapbox db datasources <command>`. `mapbox auth login` now also asks for the
   `datasources:list`, `datasources:read` and `datasources:write` scopes they
   need; log in again to get them. Existing logins and commands keep working
   as before.

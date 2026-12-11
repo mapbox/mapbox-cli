@@ -27,14 +27,14 @@ custom sprite in a custom style does not work	mapbox sprites upload|mapbox sprit
 add a custom font to a map style	mapbox fonts upload	human	https://docs.mapbox.com/help/how-to-videos/add-custom-font-studio-video
 manage your fontstacks	mapbox fonts list	human	https://docs.mapbox.com/help/dive-deeper/manage-fontstacks
 custom font appears in preview but not in published style	mapbox fonts list|mapbox fonts upload	symptom	https://github.com/mapbox/mapbox-gl-js/issues/13577
-no geojson features processed make sure line delimited	mapbox datasources validate-geojson	symptom	https://github.com/mapbox/tilesets-cli/issues/155
+no geojson features processed make sure line delimited	mapbox db datasources validate-geojson	symptom	https://github.com/mapbox/tilesets-cli/issues/155
 how do i deal with a tileset bigger than 50 gb	-	none	https://github.com/mapbox/tilesets-cli/issues/164
 cant re-publish a tileset after adding new sources	mapbox tilesets publish	symptom	https://github.com/mapbox/tilesets-cli/issues/162
 delete a tileset source	-	none	https://github.com/mapbox/tilesets-cli/issues/171
 list only shows the last 100 tilesets	mapbox tilesets list	symptom	https://github.com/mapbox/tilesets-cli/issues/135
 estimate area returns 0 km2	-	none	https://github.com/mapbox/tilesets-cli/issues/161
-upload large source files to mapbox tiling service	mapbox datasources upload	human	https://docs.mapbox.com/help/troubleshooting/upload-large-source-files-mts
-keep a tileset updated with incremental updates	mapbox datasources upload|mapbox tilesets publish	human	https://docs.mapbox.com/help/tutorials/mts-incremental-updates
+upload large source files to mapbox tiling service	mapbox db datasources upload	human	https://docs.mapbox.com/help/troubleshooting/upload-large-source-files-mts
+keep a tileset updated with incremental updates	mapbox db datasources upload|mapbox tilesets publish	human	https://docs.mapbox.com/help/tutorials/mts-incremental-updates
 cluster point data with the tiling service	mapbox tilesets update-recipe	human	https://docs.mapbox.com/help/tutorials/cluster-point-data-with-mts
 view the recipe of a tileset	mapbox tilesets get-recipe	human	https://github.com/mapbox/tilesets-cli/issues/126
 status of an unpublished tileset	mapbox tilesets get	human	https://github.com/mapbox/tilesets-cli/issues/127
@@ -42,7 +42,7 @@ adjust the zoom extent of my tileset	mapbox tilesets update-recipe	human	https:/
 csv file errors on upload	-	none	https://docs.mapbox.com/help/troubleshooting/csv-upload-errors
 how to remove an incomplete upload	-	none	https://github.com/mapbox/mapbox-cli-py/issues/90
 retreiving tilesets	mapbox tilesets get-mvt|mapbox tilesets get|mapbox tilesets list	symptom	https://github.com/mapbox/mapbox-cli-py/issues/130
-upload data to mapbox	mapbox datasources upload	human	https://docs.mapbox.com/help/troubleshooting/uploads
+upload data to mapbox	mapbox db datasources upload	human	https://docs.mapbox.com/help/troubleshooting/uploads
 feature ids in tilequery response	mapbox tilesets query	human	https://github.com/mapbox/mapbox-sdk-js/issues/265
 point in polygon query	mapbox tilesets query	human	https://docs.mapbox.com/help/tutorials/point-in-polygon-query-with-mapbox-boundaries
 get the city and street where my marker is	mapbox geocoder reverse|mapbox search reverse	human	https://github.com/mapbox/mapbox-gl-js/issues/12302

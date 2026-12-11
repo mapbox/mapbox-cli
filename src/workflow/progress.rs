@@ -307,7 +307,7 @@ fn clear_line() {
     eprint!("\r\x1b[2K");
 }
 
-/// Also how long `datasources upload` has waited for the API.
+/// Also how long `db datasources upload` has waited for the API.
 pub(crate) fn elapsed(duration: Duration) -> String {
     let seconds = duration.as_secs_f64();
     if seconds < 60.0 {

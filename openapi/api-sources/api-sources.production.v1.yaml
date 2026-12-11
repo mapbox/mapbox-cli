@@ -142,6 +142,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
       x-mapbox-cli-command:
+      - db
       - datasources
       - list
   /db/v1/datasources/{owner}/{id}:
@@ -203,6 +204,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
       x-mapbox-cli-command:
+      - db
       - datasources
       - get
     post:
@@ -309,6 +311,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - create
   /db/v1/datasources/{owner}/{id}/versions/{version}:
@@ -423,6 +426,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
       x-mapbox-cli-command:
+      - db
       - datasources
       - get-version
   /db/v1/datasources/{owner}/{id}/branches/{branch}:
@@ -511,6 +515,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - set-branch
     delete:
@@ -569,6 +574,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - delete-branch
   /db/v1/datasources/{owner}/{id}/uploads:
@@ -724,6 +730,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - upload-init
   /db/v1/datasources/{owner}/{id}/uploads/{uploadId}:
@@ -813,6 +820,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - upload-part
     get:
@@ -873,6 +881,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - upload-status
   /db/v1/datasources/{owner}/{id}/uploads/{uploadId}/commit:
@@ -1002,6 +1011,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - upload-commit
 components:

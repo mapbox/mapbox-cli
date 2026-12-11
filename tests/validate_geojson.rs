@@ -1,4 +1,4 @@
-//! End-to-end tests for `mapbox datasources validate-geojson`.
+//! End-to-end tests for `mapbox db datasources validate-geojson`.
 //!
 //! The verdicts themselves are unit-tested in `src/validate_geojson.rs`
 //! against the cases in `tests/fixtures/validate_geojson/corpus.json`. What
@@ -67,7 +67,7 @@ fn mapbox(dir: &Path) -> Command {
 }
 
 fn validate(cmd: &mut Command, args: &[&str]) -> Output {
-    cmd.args(["datasources", "validate-geojson"])
+    cmd.args(["db", "datasources", "validate-geojson"])
         .args(args)
         .output()
         .expect("run mapbox")
@@ -76,7 +76,7 @@ fn validate(cmd: &mut Command, args: &[&str]) -> Output {
 /// `input` on stdin.
 fn validate_stdin(cmd: &mut Command, args: &[&str], input: &[u8]) -> Output {
     let mut child = cmd
-        .args(["datasources", "validate-geojson"])
+        .args(["db", "datasources", "validate-geojson"])
         .args(args)
         .stdin(Stdio::piped())
         .spawn()
@@ -236,7 +236,7 @@ fn a_named_pipe_is_refused_without_waiting() {
     let fifo = fifo.to_str().unwrap();
 
     let mut child = mapbox(&dir)
-        .args(["datasources", "validate-geojson", "-o", "json", fifo])
+        .args(["db", "datasources", "validate-geojson", "-o", "json", fifo])
         .spawn()
         .expect("run mapbox");
     let deadline = Instant::now() + Duration::from_secs(10);

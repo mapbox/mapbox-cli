@@ -77,10 +77,7 @@ const SERVICE_DOCS: &[(&str, &str)] = &[
     ("accounts", TOKENS_DOC),
     // Published under the API's own name. The spec's `x-mapbox-docs-path`,
     // `maps/datasources`, was a 404 on 2026-12-08.
-    (
-        "datasources",
-        "https://docs.mapbox.com/api/maps/interlaken/",
-    ),
+    ("db", "https://docs.mapbox.com/api/maps/interlaken/"),
     (
         "directions",
         "https://docs.mapbox.com/api/navigation/directions/",

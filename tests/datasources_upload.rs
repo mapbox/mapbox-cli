@@ -1,4 +1,4 @@
-//! `mapbox datasources upload` run as a real process, against a loopback
+//! `mapbox db datasources upload` run as a real process, against a loopback
 //! server.
 //!
 //! The unit tests in `src/datasources_upload.rs` call its `run` with a token
@@ -55,7 +55,7 @@ fn upload(config: &Path, base_url: &str, flags: &[&str]) -> Output {
     command(config, base_url)
         .args(["-o", "json", "--username", "user"])
         .args(global)
-        .args(["datasources", "upload", "earthquakes"])
+        .args(["db", "datasources", "upload", "earthquakes"])
         .args(own)
         .arg(&file)
         .output()
@@ -224,7 +224,7 @@ fn a_piped_stderr_gets_no_progress_line() {
     }
     let out = cmd
         .args(["-o", "json", "--username", "user", "--token", "sk.flag"])
-        .args(["datasources", "upload", "earthquakes", "--no-wait"])
+        .args(["db", "datasources", "upload", "earthquakes", "--no-wait"])
         .arg(&file)
         .output()
         .expect("run mapbox");
@@ -290,7 +290,7 @@ fn an_operation_the_spec_doesnt_list_exits_2_before_any_request() {
     std::fs::write(&file, r#"{"type":"FeatureCollection","features":[]}"#).expect("write");
     let out = command(&config, "http://127.0.0.1:9")
         .args(["-o", "json", "--username", "user", "--token", "pk.test"])
-        .args(["datasources", "upload", "earthquakes"])
+        .args(["db", "datasources", "upload", "earthquakes"])
         .arg(&file)
         .args(["--operation", "overwrit"])
         .output()

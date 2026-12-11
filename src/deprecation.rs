@@ -101,8 +101,8 @@ pub fn warn_endpoint(op: &crate::spec::Operation, command: &str) {
 /// parse.
 pub const REMOVED_COMMAND: &str = "tilesets-cli";
 
-/// Where [`REMOVED_COMMAND`]'s users should go instead.
-pub const REMOVED_COMMAND_REPLACEMENTS: [&str; 2] = ["tilesets", "datasources"];
+/// Where [`REMOVED_COMMAND`]'s users should go instead, by command path.
+pub const REMOVED_COMMAND_REPLACEMENTS: [&str; 2] = ["tilesets", "db datasources"];
 
 /// The error to report in place of `err`, when `err` is `root`, the command
 /// that parsed, refusing [`REMOVED_COMMAND`]. Asking clap rather than
@@ -248,11 +248,11 @@ mod tests {
         assert_eq!(err.code, "usage");
         assert_eq!(
             err.fix.as_deref(),
-            Some("Use `mapbox tilesets` or `mapbox datasources`.")
+            Some("Use `mapbox tilesets` or `mapbox db datasources`.")
         );
         assert_eq!(
             err.next_actions,
-            ["mapbox tilesets --help", "mapbox datasources --help"]
+            ["mapbox tilesets --help", "mapbox db datasources --help"]
         );
 
         // Anything after the name is the old command's, `--help` included.

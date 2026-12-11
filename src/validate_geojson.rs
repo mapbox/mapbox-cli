@@ -1,4 +1,4 @@
-//! `mapbox datasources validate-geojson`: checks GeoJSON before it is
+//! `mapbox db datasources validate-geojson`: checks GeoJSON before it is
 //! uploaded, and stops at the first feature that is not valid.
 //!
 //! The rules come from the Datasources API's upload spec (`initUploadV3` in
@@ -7,7 +7,7 @@
 //! `docs/commands.md` lists them, with the choices made where both are silent.
 //!
 //! Local only: it reads a file or stdin, makes no request and needs no token,
-//! which is why `main` answers it ahead of the `datasources` API commands.
+//! which is why `main` answers it ahead of the `db datasources` API commands.
 
 use std::fmt;
 use std::fs::File;
@@ -20,8 +20,8 @@ use serde_json::{json, Map, Number, Value};
 
 use crate::output::{self, CliError, Mode};
 
-/// The API command group this command is attached to.
-pub const GROUP: &str = "datasources";
+/// Attached beside `upload`, in the API command group whose uploads it checks.
+pub use crate::datasources_upload::{GROUP, SERVICE};
 pub const COMMAND: &str = "validate-geojson";
 /// `file`, so that telemetry reports the input's size rather than its path.
 const FILE_ARG: &str = "file";

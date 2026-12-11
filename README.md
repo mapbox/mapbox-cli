@@ -239,7 +239,7 @@ Each Mapbox API is a command group, with one subcommand per operation:
 
 ```sh
 mapbox accounts <operation>
-mapbox datasources <operation>
+mapbox db datasources <operation>
 mapbox feedback <operation>
 mapbox fonts <operation>
 mapbox geocoder <operation>
@@ -262,7 +262,8 @@ assembled from operations declared by the Styles, Tilesets API v2, Raster
 Tiles and Vector Tiles specs.
 
 An operation can nest one level deeper where a group reads better, as in
-`mapbox styles draft get`, `draft update` and `draft delete`.
+`mapbox styles draft get`, `draft update` and `draft delete`, or every
+`mapbox db datasources` command.
 
 For example:
 
@@ -273,7 +274,8 @@ mapbox styles create --data '{"name": "My Style", "version": 8, ...}'
 
 Groups are assigned per operation, not per spec file, so `sprites` and
 `tilesets` each collect operations from several specs. A few nest one level
-deeper where that reads better, as in `mapbox styles draft get`.
+deeper where that reads better, as in `mapbox styles draft get` and
+`mapbox db datasources list`.
 
 [docs/commands.md](./docs/commands.md) lists every command with its
 parameters and sample output.
@@ -478,7 +480,7 @@ not before. A read-only command rejects it.
 | --- | --- |
 | A normal request (`GET`, or a typed `--data` body) | 60 seconds |
 | A `--file` upload, or a `--data @<path>` / `@-` body | 15 minutes |
-| The file sent by `datasources upload` | 15 minutes, or the file's size at 1 Mbit/s if longer |
+| The file sent by `db datasources upload` | 15 minutes, or the file's size at 1 Mbit/s if longer |
 
 `--timeout <SECONDS>` overrides either, `MAPBOX_TIMEOUT` sets it for a
 whole shell.

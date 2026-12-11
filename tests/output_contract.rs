@@ -1109,6 +1109,26 @@ fn id_is_refused_where_nothing_reads_it() {
     for args in [
         &["-o", "json", "history", "show", "--id", "nope"][..],
         &["-o", "json", "config", "list", "--id", "nope"],
+        &[
+            "-o",
+            "json",
+            "db",
+            "datasources",
+            "upload",
+            "ds",
+            "data.geojson",
+            "--id",
+            "nope",
+        ],
+        &[
+            "-o",
+            "json",
+            "db",
+            "datasources",
+            "validate-geojson",
+            "--id",
+            "nope",
+        ],
     ] {
         let out = run(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));

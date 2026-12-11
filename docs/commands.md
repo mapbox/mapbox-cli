@@ -4002,12 +4002,15 @@ mapbox styles draft delete ckstyle00000000000000004d --username user
 
 #### Outputs
 
+The text line was updated by hand when it started naming the draft; the
+rest is the live capture.
+
 <table>
 <tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
 <tr><td>
 
 ```
-Deleted ckstyle00000000000000004d.
+Deleted the draft of ckstyle00000000000000004d.
 ```
 
 </td><td>
@@ -4024,10 +4027,9 @@ published style with `"draft": false`. Confirmed on a style whose draft URL
 had never been fetched, so no cached copy could stand in for the answer.
 
 ⚠️ It also answers 204 for a style id that does not exist — verified against
-`zzznosuchstylexyz000000000`, which says `Deleted zzznosuchstylexyz000000000.`
-and exits 0, while `styles delete` on the same id returns 404. **The
-confirmation is not evidence the style existed**, and there is no prompt
-beforehand.
+`zzznosuchstylexyz000000000`, which confirms the delete and exits 0, while
+`styles delete` on the same id returns 404. **The confirmation is not
+evidence the style existed**, and there is no prompt beforehand.
 
 ---
 
@@ -4425,15 +4427,14 @@ mapbox tilesets delete-recipe trees --username user
 #### Outputs
 
 The API answers `204` with no body. Not captured live: this is what the CLI
-prints for any `204` from a `DELETE`. The text line names the tileset, but
-only its recipe was deleted.
+prints for that `204`.
 
 <table>
 <tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
 <tr><td>
 
 ```
-Deleted trees.
+Deleted the recipe of trees.
 ```
 
 </td><td>

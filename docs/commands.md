@@ -68,6 +68,7 @@ Every command, as `group.command`. Some nest: `styles.draft.get` is typed
 [db.datasources.set-branch](#mapbox-db-datasources-set-branch) ·
 [db.datasources.delete-branch](#mapbox-db-datasources-delete-branch) ·
 [db.datasources.upload-status](#mapbox-db-datasources-upload-status) ·
+[db.datasources.upload](#mapbox-db-datasources-upload) ·
 [db.datasources.validate-geojson](#mapbox-db-datasources-validate-geojson)
 
 **[Directions](#directions)** — [directions](#mapbox-directions)

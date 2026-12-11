@@ -97,13 +97,11 @@ pub fn command() -> Command {
         )
 }
 
-/// Warns that `--output` stops here, for the reason `tilesets_cli` warns
-/// about the same flag.
+/// Warns that `--output` stops here.
 ///
 /// Only when it was typed on this command line. `MAPBOX_OUTPUT` is exported
 /// once and applies to everything, so warning on it would nag at a caller who
-/// set it for entirely different commands — the same line
-/// `tilesets_cli::warn_output_ignored` draws, and for the same reason.
+/// set it for entirely different commands.
 ///
 /// It stays quiet for `auto` too, and that is the case that matters: `mapbox
 /// completion bash > mapbox.bash` is the ordinary use, `auto` resolves a

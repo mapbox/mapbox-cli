@@ -625,8 +625,7 @@ fn execute(
 }
 
 /// A step's stdout as a value: one JSON document, or else the text. JSON
-/// Lines, such as `tilesets-cli list -v`'s, stay whole as text rather than
-/// losing all but one line.
+/// Lines stay whole as text rather than losing all but one line.
 fn step_output(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_string()))
 }
@@ -781,8 +780,8 @@ pub fn command_problems(app: &Command, workflow: &Workflow) -> Vec<String> {
 
 /// Hand-written commands a `dry_run` step may run: each reads local state or
 /// sends only a `GET`. Kept as a list rather than inferred, because what a
-/// command lacks says nothing about what it does — `tilesets-cli` has no
-/// `--dry-run` either, and hands its arguments to a program that may write.
+/// command lacks says nothing about what it does — `auth logout` has no
+/// `--dry-run` either, and deletes stored credentials.
 const READ_ONLY_COMMANDS: &[&str] = &[
     "auth whoami",
     "auth profiles",
@@ -934,11 +933,11 @@ mod tests {
                  \x20 - id: local\n    command: config list\n    dry_run: true\n\
                  \x20 - id: alias\n    command: auth status\n    dry_run: true\n\
                  \x20 - id: write\n    command: styles create\n    dry_run: true\n\
-                 \x20 - id: passthrough\n    command: tilesets-cli\n    dry_run: true\n",
+                 \x20 - id: logout\n    command: auth logout\n    dry_run: true\n",
             ),
         )
         .join("\n");
-        for refused in ["write", "passthrough"] {
+        for refused in ["write", "logout"] {
             assert!(
                 found.contains(&format!(
                     "step `{refused}`: `dry_run` needs a command known to change nothing"

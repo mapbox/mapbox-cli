@@ -47,7 +47,6 @@ fn command() -> Command {
         .env("MAPBOX_INTERNAL_CLI_TOKEN_URL", "http://127.0.0.1:9/")
         .env("MAPBOX_INTERNAL_TOKENS_URL", "http://127.0.0.1:9/");
     cmd.env_remove("MAPBOX_ACCESS_TOKEN")
-        .env_remove("MapboxAccessToken")
         .env_remove("MAPBOX_USERNAME")
         .env_remove("MAPBOX_OUTPUT")
         // Off: these tests hold a run to leaving nothing on disk; what
@@ -175,9 +174,6 @@ fn every_command_the_cli_ships_is_completable_in_every_shell() {
         let missing: Vec<String> = paths
             .iter()
             .flatten()
-            // `<args…>` is the tilesets proxy's forwarded argv, not a word
-            // anything completes.
-            .filter(|word| !word.starts_with('<'))
             .filter(|word| !script.contains(word.as_str()))
             .cloned()
             .collect();

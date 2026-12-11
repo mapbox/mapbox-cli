@@ -57,10 +57,9 @@ use sha2::{Digest, Sha256};
 
 use crate::executor;
 use crate::output::{self, CliError, Mode};
-use crate::schema::{self, ArgKind, Argument, CommandEntry, Kind, Schema};
+use crate::schema::{self, ArgKind, Argument, CommandEntry, Schema};
 use crate::skill_dest::{self, AgentHomes, Destination};
 use crate::spec::ServiceSpec;
-use crate::tilesets_cli;
 
 /// Subcommand users type: `mapbox generate-skills`.
 pub const COMMAND: &str = "generate-skills";
@@ -436,8 +435,8 @@ fn render_agents_md(body: &str, header: &Header) -> String {
 
 /// A service's summary and its longer description, off the built tree.
 ///
-/// Read from clap rather than from the `ServiceSpec` so the four
-/// hand-written groups — `auth`, `tilesets-cli`, `generate-skills` — are
+/// Read from clap rather than from the `ServiceSpec` so the hand-written
+/// groups — `auth`, `generate-skills` — are
 /// described the same way the generated ones are, and so a service whose
 /// about line is reworded in `build_app` is reworded here too.
 fn service_about(app: &Command, service: &str) -> (String, Option<String>) {
@@ -518,18 +517,15 @@ fn render_body(
          text at a terminal, JSON when stdout is a pipe or a file. So a script gets JSON \
          without asking, and a person gets a table without asking. `{env}` sets the same \
          thing for a session.\n\n\
-         Three things are exempt, and each for a reason worth knowing:\n\n\
+         Two things are exempt, and each for a reason worth knowing:\n\n\
          - A binary response — a tile, a static image, a font glyph range — is written to \
          stdout as bytes whatever `--output` says. Redirect it to a file.\n\
-         - `--help` and `--version` are clap's own rendering, not a result.\n\
-         - `mapbox {tilesets_cli}` forwards to another program, which has no equivalent option; \
-         `--output` written before it earns a warning on stderr and changes nothing.\n\n\
+         - `--help` and `--version` are clap's own rendering, not a result.\n\n\
          `--id <ID>` picks one row out of a command that returns a list, in either mode.\n\n",
         auto = output::AUTO,
         text = output::TEXT,
         json = output::JSON,
         env = output::ENV,
-        tilesets_cli = tilesets_cli::COMMAND,
     ));
 
     out.push_str("## Errors\n\n");
@@ -568,29 +564,6 @@ fn render_body(
         schema_arg = schema::ARG,
     ));
 
-    out.push_str(&format!(
-        "## `mapbox {}` is a proxy\n\n",
-        tilesets_cli::COMMAND
-    ));
-    out.push_str(&format!(
-        "`mapbox {cmd}` forwards everything after the subcommand name, verbatim, to the \
-         separately-installed `{binary}` binary from the Python package `mapbox-tilesets`. \
-         Two consequences that catch everyone:\n\n\
-         - A `mapbox` global written *after* `{cmd}` goes to the child, which has never \
-         heard of it. Write globals before the subcommand name: \
-         `mapbox --{schema_arg} {cmd}`, not `mapbox {cmd} --{schema_arg}`.\n\
-         - `mapbox {cmd} --help` shows the child's help, not this CLI's.\n\n\
-         Its token is resolved as above and passed in the child's environment rather than \
-         its argv, so it never appears in `ps`. A `--token` written after `{cmd}` is \
-         forwarded and wins, which is the documented way to use a different token for one \
-         call. `--use-login` is the mirror image: it makes a stored login outrank a token \
-         already exported in the shell — worth knowing, because the Tilesets API answers a \
-         wrong-account token with a bare `Not found` that points nowhere near the cause.\n\n",
-        cmd = tilesets_cli::COMMAND,
-        binary = tilesets_cli::DEFAULT_BINARY,
-        schema_arg = schema::ARG,
-    ));
-
     out.push_str("## Command groups\n\n");
     out.push_str("| Command group | Commands | What it covers | Reference |\n|---|---|---|---|\n");
     for (service, entries) in grouped {
@@ -604,10 +577,7 @@ fn render_body(
     out.push('\n');
 
     out.push_str("## Global options\n\n");
-    out.push_str(
-        "Accepted by every command, in any position — except after \
-         `mapbox tilesets-cli`, per the section above.\n\n",
-    );
+    out.push_str("Accepted by every command, in any position.\n\n");
     out.push_str("| Option | Type | Values | Default | Environment | Description |\n|---|---|---|---|---|---|\n");
     let mut globals: Vec<&Argument> = schema.global_options.iter().collect();
     globals.sort_by_key(|arg| spelling(arg));
@@ -644,7 +614,7 @@ fn render_service_reference(
 ) -> String {
     let mut out = format!("{}\n\n# mapbox {service}\n\n", header.comment());
 
-    // A hand-written leaf is its own service — `generate-skills`, the proxy —
+    // A hand-written leaf is its own service — `generate-skills`, `doctor` —
     // so the page heading, the service's about line and the one command's
     // summary are three copies of one sentence. The command's own block has
     // to stay, because that is the `###` heading every command is found by,
@@ -688,12 +658,6 @@ fn render_service_reference(
 
         if let Some(request) = &entry.request {
             out.push_str(&format!("`{} {}`\n\n", request.method, request.url));
-        }
-        if let Some(forwards_to) = entry.forwards_to {
-            out.push_str(&format!("Forwards to the `{forwards_to}` binary.\n\n"));
-        }
-        if let Some(note) = entry.note {
-            out.push_str(&format!("{note}\n\n"));
         }
 
         out.push_str(&arguments_table(entry));
@@ -965,13 +929,6 @@ fn describe(arg: &Argument) -> String {
 /// own name in upper case, which reads as something to replace and cannot be
 /// mistaken for a working value.
 fn example_line(entry: &CommandEntry) -> String {
-    // The proxy's own argument soaks up the child's whole command line, so
-    // there is no argument here worth filling in. `--help` is both the
-    // honest example and the first thing anyone should run.
-    if entry.kind == Kind::Passthrough {
-        return format!("{} --help", entry.command);
-    }
-
     let mut words = vec![entry.command.clone()];
 
     // The globals a request cannot be built without go first, where a reader
@@ -1031,8 +988,6 @@ fn entry_globals(entry: &CommandEntry) -> CommandEntry {
         deprecated: false,
         request: None,
         detail_command: None,
-        forwards_to: None,
-        note: None,
         aliases: vec![],
         arguments: entry
             .arguments
@@ -1066,6 +1021,8 @@ fn clone_argument(arg: &Argument) -> Argument {
         accepts_false: arg.accepts_false,
         env: arg.env.clone(),
         default: arg.default.clone(),
+        body_schema: arg.body_schema.clone(),
+        example: arg.example.clone(),
     }
 }
 
@@ -1234,9 +1191,7 @@ fn token_precedence() -> [(crate::auth::TokenSource, &'static str); 3] {
         ),
         (
             TokenSource::Environment,
-            "`MAPBOX_ACCESS_TOKEN` in the environment. The legacy spelling \
-             `MapboxAccessToken` is read only by `mapbox tilesets-cli`, which forwards to a \
-             tool that accepts it. `--use-login` skips this step.",
+            "`MAPBOX_ACCESS_TOKEN` in the environment. `--use-login` skips this step.",
         ),
         (
             TokenSource::Login,
@@ -1539,9 +1494,7 @@ mod tests {
     ///
     /// An example that does not parse is worse than no example: an agent will
     /// run it, get a usage error, and conclude the command is broken. So each
-    /// one is handed back to the very tree it was derived from, through the
-    /// same argv rewriting `main` applies — which matters for the proxy,
-    /// whose arguments clap must not claim.
+    /// one is handed back to the very tree it was derived from.
     #[test]
     fn every_generated_example_parses() {
         let (app, _, files) = generated();
@@ -1559,7 +1512,6 @@ mod tests {
                 .into_iter()
                 .map(std::ffi::OsString::from)
                 .collect();
-            let argv = tilesets_cli::escape_passthrough_args(&app, argv);
 
             let parsed = app.clone().try_get_matches_from(&argv);
             assert!(
@@ -1826,14 +1778,10 @@ mod tests {
         ] {
             assert!(skill.contains(section), "SKILL.md has no {section}");
         }
-        assert!(
-            skill.contains(tilesets_cli::COMMAND),
-            "SKILL.md does not mention the proxy"
-        );
     }
 
     /// Every service gets a reference page, and every page belongs to a
-    /// service — including the three hand-written ones, which is where the
+    /// service — including the hand-written ones, which is where the
     /// cross-cutting behavior an agent trips over actually lives.
     #[test]
     fn every_service_has_a_reference_page() {
@@ -1855,10 +1803,6 @@ mod tests {
         assert!(
             pages.contains(&"auth".to_string()),
             "no auth reference: {pages:?}"
-        );
-        assert!(
-            pages.contains(&tilesets_cli::COMMAND.to_string()),
-            "no proxy reference: {pages:?}"
         );
         assert!(
             pages.contains(&COMMAND.to_string()),
@@ -2233,25 +2177,23 @@ mod tests {
     fn a_single_command_service_says_its_summary_once() {
         let (_, _, files) = generated();
 
-        for service in [COMMAND, tilesets_cli::COMMAND] {
-            let page = files
-                .iter()
-                .find(|file| file.path == Path::new("references").join(format!("{service}.md")))
-                .unwrap_or_else(|| panic!("{service} has a reference page"));
+        let page = files
+            .iter()
+            .find(|file| file.path == Path::new("references").join(format!("{COMMAND}.md")))
+            .unwrap_or_else(|| panic!("{COMMAND} has a reference page"));
 
-            // The page heading, then straight to the command — no service
-            // intro repeating what the command's own block says.
-            let summary_line = page.contents.lines().find(|line| {
-                line.starts_with("Write Agent Skills")
-                    || line.starts_with("Run the Mapbox Tilesets CLI")
-            });
-            if let Some(summary) = summary_line {
-                assert_eq!(
-                    page.contents.matches(summary).count(),
-                    1,
-                    "{service}.md repeats {summary:?}"
-                );
-            }
+        // The page heading, then straight to the command — no service
+        // intro repeating what the command's own block says.
+        let summary_line = page
+            .contents
+            .lines()
+            .find(|line| line.starts_with("Write Agent Skills"));
+        if let Some(summary) = summary_line {
+            assert_eq!(
+                page.contents.matches(summary).count(),
+                1,
+                "{COMMAND}.md repeats {summary:?}"
+            );
         }
 
         // A service with real operations still gets its own intro, which is a

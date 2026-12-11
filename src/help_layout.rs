@@ -59,7 +59,6 @@ const GROUPS: &[(&str, &[&str])] = &[
             "history",
             "doctor",
             "completion",
-            "tilesets-cli",
             "workflow",
             "uninstall",
             "report",
@@ -490,7 +489,7 @@ fn line_text(line: &[&Piece], palette: &Palette) -> String {
 }
 
 /// The terminal's width, as clap would read it, capped at [`MAX_WIDTH`].
-fn page_width() -> usize {
+pub(crate) fn page_width() -> usize {
     let detected = std::env::var("COLUMNS")
         .ok()
         .and_then(|c| c.parse::<usize>().ok())
@@ -539,7 +538,8 @@ pub fn help_requested(argv: &[std::ffi::OsString]) -> bool {
 /// the tree `build_app` returned. Backticks go too — in a terminal they are
 /// noise, not markup.
 pub fn for_parsing(app: Command) -> Command {
-    let footer = global_options_footer(&app);
+    let footer = global_options_footer(&app, "");
+    let footer_after_section = global_options_footer(&app, "\n");
     app.mut_args(|arg| {
         let arg = plain_arg_help(arg);
         if arg.is_global_set() {
@@ -548,32 +548,42 @@ pub fn for_parsing(app: Command) -> Command {
             arg
         }
     })
-    .mut_subcommands(|cmd| compact(cmd, &footer))
+    .mut_subcommands(|cmd| compact(cmd, &footer, &footer_after_section))
 }
 
 /// One line closing a subcommand's help, standing in for the global
 /// options. Phrased like the top-level page's closing line, and like
 /// kubectl's pointer to its global options.
-fn global_options_footer(app: &Command) -> StyledStr {
+///
+/// `lead` goes inside the styled text, for the blank line above the footer
+/// when a command's own section precedes it: see the same note in
+/// [`crate::body_help::section`].
+fn global_options_footer(app: &Command, lead: &str) -> StyledStr {
     let styles = app.get_styles();
     let (lit, muted) = (*styles.get_literal(), *styles.get_context());
     StyledStr::from(format!(
-        "{muted}Run{muted:#} {lit}mapbox --help{lit:#} \
+        "{muted}{lead}Run{muted:#} {lit}mapbox --help{lit:#} \
          {muted}for the global options, which apply to every command.{muted:#}"
     ))
 }
 
-fn compact(cmd: Command, footer: &StyledStr) -> Command {
+fn compact(cmd: Command, footer: &StyledStr, footer_after_section: &StyledStr) -> Command {
     let long = cmd
         .get_long_about()
         .map(|text| without_backticks(&text.to_string()));
     let about = cmd
         .get_about()
         .map(|text| without_backticks(&text.to_string()));
+    // A command's own closing section — the request body for one that takes
+    // `--data` — stays, above the footer.
+    let after = match cmd.get_after_help() {
+        Some(own) => StyledStr::from(format!("{}\n{}", own.ansi(), footer_after_section.ansi())),
+        None => footer.clone(),
+    };
     let mut cmd = cmd
         .mut_args(plain_arg_help)
-        .mut_subcommands(|sub| compact(sub, footer))
-        .after_help(footer.clone());
+        .mut_subcommands(|sub| compact(sub, footer, footer_after_section))
+        .after_help(after);
     if let Some(about) = about {
         cmd = cmd.about(about);
     }
@@ -708,6 +718,57 @@ mod tests {
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
+    fn subcommand_help(path: &[&str]) -> String {
+        let mut cmd = for_parsing(app());
+        for name in path {
+            cmd = cmd
+                .find_subcommand(name)
+                .unwrap_or_else(|| panic!("no `{name}` command"))
+                .clone();
+        }
+        cmd.render_help().to_string()
+    }
+
+    #[test]
+    fn a_command_taking_data_shows_its_body_above_the_footer() {
+        let help = subcommand_help(&["tilesets", "create"]);
+        let body = help.find("Request body (--data):\n  name ").expect(&help);
+        let example = help
+            .find("Example (Vector tileset with a single datasource layer):")
+            .expect(&help);
+        let footer = help.find("Run mapbox --help for the global").expect(&help);
+        assert!(body < example && example < footer, "{help}");
+        assert!(help.contains("\n    layers "), "{help}");
+    }
+
+    /// clap re-wraps `after_help` per styled piece; a plain piece ending in a
+    /// blank line used to turn each break in the next one into a blank line.
+    #[test]
+    fn a_narrow_terminal_wraps_the_body_section_without_blank_lines() {
+        let mut cmd = for_parsing(app());
+        for name in ["tilesets", "create"] {
+            cmd = cmd.find_subcommand(name).expect("command exists").clone();
+        }
+        let help = cmd.term_width(45).render_help().to_string();
+        for heading in ["Example (", "Run mapbox"] {
+            let at = help.find(heading).expect(&help);
+            let next = help[at..].lines().nth(1).unwrap_or_default();
+            assert!(!next.is_empty(), "blank line inside `{heading}`:\n{help}");
+        }
+    }
+
+    #[test]
+    fn a_command_without_data_has_only_the_footer_after_its_options() {
+        let help = subcommand_help(&["styles", "list"]);
+        assert!(!help.contains("Request body"), "{help}");
+        assert!(
+            help.trim_end().ends_with(
+                "Run mapbox --help for the global options, which apply to every command."
+            ),
+            "{help}"
+        );
+    }
+
     /// An API command's own `about` is its spec's title, which says which
     /// API rather than what the command does.
     #[test]
@@ -815,7 +876,7 @@ mod tests {
         // A style named "help" is a value, not a request: deleting it
         // prompts, and the prompt must keep its answer.
         assert!(!asks(&["styles", "delete", "help"]));
-        assert!(!asks(&["tilesets-cli", "--", "--help"]));
+        assert!(!asks(&["styles", "delete", "--", "--help"]));
         assert!(!asks(&["styles", "list"]));
     }
 
@@ -831,15 +892,15 @@ mod tests {
     #[test]
     fn a_code_span_keeps_the_punctuation_around_it() {
         assert_eq!(
-            shown("Run the Tilesets CLI (`tilesets`, installed separately)"),
+            shown("Print the schema (`--schema`, no token needed)"),
             [
-                "Run",
+                "Print",
                 "the",
-                "Tilesets",
-                "CLI",
-                "(tilesets,",
-                "installed",
-                "separately)"
+                "schema",
+                "(--schema,",
+                "no",
+                "token",
+                "needed)"
             ]
         );
         assert_eq!(

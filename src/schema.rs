@@ -29,7 +29,6 @@ use crate::spec::{
     Numeric, Operation, Parameter, RequestBody, ServiceSpec, ACCOUNT_PLACEHOLDERS,
     FLATTENED_SERVICES,
 };
-use crate::tilesets_cli;
 
 /// The `--schema` flag's arg id, and its long spelling.
 pub const ARG: &str = "schema";
@@ -44,8 +43,7 @@ const SCHEMA_VERSION: u32 = 1;
 const AUTHENTICATION: &str = "Every command of kind `api` needs a token: pass --token, set \
                               MAPBOX_ACCESS_TOKEN, or run `mapbox auth login`. The CLI sends \
                               it as the `access_token` query parameter, not as a header, so \
-                              it is not part of any argument below. The `passthrough` command \
-                              authenticates its own way — see its note.";
+                              it is not part of any argument below.";
 
 /// Widened to `pub(crate)` for [`crate::generate_skills`], which renders the
 /// same tree walk as Markdown rather than JSON. Nothing outside the crate
@@ -82,8 +80,8 @@ pub(crate) struct Cli {
     pub(crate) version: &'static str,
 }
 
-/// What kind of thing a command is, since three of them behave differently
-/// enough that a caller has to know which it is holding.
+/// What kind of thing a command is, since the two behave differently enough
+/// that a caller has to know which it is holding.
 #[derive(serde::Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Kind {
@@ -91,8 +89,6 @@ pub(crate) enum Kind {
     Api,
     /// Hand-written and local — the `auth` commands, and `generate-skills`.
     Builtin,
-    /// Arguments are forwarded verbatim to another program.
-    Passthrough,
 }
 
 #[derive(serde::Serialize)]
@@ -118,10 +114,6 @@ pub(crate) struct CommandEntry {
     /// spec describes such a pair.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) detail_command: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) forwards_to: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) note: Option<&'static str>,
     /// Other names this command answers to and offers: `--help` lists them
     /// beside the command, and either spelling is as good as the other.
     ///
@@ -217,6 +209,13 @@ pub(crate) struct Argument {
     pub(crate) env: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) default: Option<String>,
+    /// The JSON Schema of the body `--data` sends, as the spec gives it with
+    /// its `$ref`s inlined.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) body_schema: Option<serde_yaml::Value>,
+    /// The spec's example body for `--data`, the same one `--help` shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) example: Option<serde_yaml::Value>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -249,6 +248,8 @@ impl Argument {
             accepts_false: false,
             env: None,
             default: None,
+            body_schema: None,
+            example: None,
         }
     }
 }
@@ -523,10 +524,6 @@ fn commands(app: &Command, specs: &[ServiceSpec], path: &[String]) -> Vec<Comman
         out.extend(builtin_leaf_command(app, crate::account_usage::COMMAND));
     }
 
-    if wants(tilesets_cli::COMMAND) && wanted_command.is_none() {
-        out.extend(passthrough_command(app));
-    }
-
     out
 }
 
@@ -683,8 +680,6 @@ fn api_command(app: &Command, svc: &ServiceSpec, op: &Operation) -> CommandEntry
             .detail
             .as_ref()
             .map(|detail| format!("mapbox {}", detail.command)),
-        forwards_to: None,
-        note: None,
         aliases: op.aliases.clone(),
         arguments,
     }
@@ -843,7 +838,12 @@ fn body_arguments(
     let mut out = vec![];
 
     if takes_data {
+        let described = body.data_schema();
         out.push(Argument {
+            body_schema: described.map(|(schema, _)| schema.clone()),
+            example: described
+                .and_then(|(_, example)| example)
+                .map(|example| example.value.clone()),
             flag: Some("--data".to_string()),
             short: Some("-d".to_string()),
             required,
@@ -930,8 +930,6 @@ fn builtin_entry(group: &str, cmd: &Command) -> CommandEntry {
             .is_some(),
         request: None,
         detail_command: None,
-        forwards_to: None,
-        note: None,
         aliases: vec![],
         arguments: own_arguments(cmd),
     }
@@ -949,10 +947,9 @@ fn own_arguments(cmd: &Command) -> Vec<Argument> {
 /// A hand-written command that is a leaf: it declares its own arguments and
 /// has nothing under it.
 ///
-/// `builtin_commands` above describes the children of a group (`auth`), and
-/// `passthrough_command` describes one whose arguments belong to another
-/// program. `generate-skills` is neither — it is one command with real
-/// arguments of its own — and `every_command_in_the_tree_is_described` fails
+/// `builtin_commands` above describes the children of a group (`auth`).
+/// `generate-skills` is not one — it is one command with real arguments of
+/// its own — and `every_command_in_the_tree_is_described` fails
 /// the build until it is described here.
 fn builtin_leaf_command(app: &Command, name: &'static str) -> Option<CommandEntry> {
     let cmd = app.find_subcommand(name)?;
@@ -974,33 +971,6 @@ fn builtin_leaf_command(app: &Command, name: &'static str) -> Option<CommandEntr
         deprecated: false,
         request: None,
         detail_command: None,
-        forwards_to: None,
-        note: None,
-        aliases: vec![],
-        arguments: own_arguments(cmd),
-    })
-}
-
-/// `tilesets-cli`, whose one argument is everything the child will be given.
-fn passthrough_command(app: &Command) -> Option<CommandEntry> {
-    let cmd = app.find_subcommand(tilesets_cli::COMMAND)?;
-
-    Some(CommandEntry {
-        command: format!("mapbox {}", tilesets_cli::COMMAND),
-        service: tilesets_cli::COMMAND.to_string(),
-        name: tilesets_cli::COMMAND.to_string(),
-        kind: Kind::Passthrough,
-        summary: about(cmd),
-        description: long_about(cmd),
-        deprecated: crate::deprecation::find(tilesets_cli::COMMAND).is_some(),
-        request: None,
-        detail_command: None,
-        forwards_to: Some(tilesets_cli::DEFAULT_BINARY),
-        note: Some(
-            "Arguments after the subcommand name are forwarded verbatim, so `--schema` and the \
-             other mapbox globals only apply written before it: `mapbox --schema tilesets-cli`. \
-             Run `mapbox tilesets-cli --help` for what the child accepts.",
-        ),
         aliases: vec![],
         arguments: own_arguments(cmd),
     })
@@ -1057,8 +1027,8 @@ fn clap_argument(arg: &Arg) -> Argument {
             .as_deref()
             .map(without_hand_notes)
             .filter(|help| !help.is_empty()),
-        // `--file` repeats by being written again; `tilesets-cli`'s
-        // passthrough takes many values at once. Both mean "more than one".
+        // `--file` repeats by being written again; an argument can also take
+        // many values at once. Both mean "more than one".
         repeatable: matches!(arg.get_action(), ArgAction::Append)
             || arg
                 .get_num_args()
@@ -1349,6 +1319,60 @@ mod tests {
         assert!(
             checked >= 8,
             "only {checked} bodies checked — did the specs move?"
+        );
+    }
+
+    #[test]
+    fn every_json_data_argument_carries_the_body_schema() {
+        let specs = specs();
+        let app = crate::build_app(&specs);
+        let schema = build(&app, &specs, &[]);
+        let mut checked = 0;
+        for entry in &schema.commands {
+            for arg in &entry.arguments {
+                let is_json_data =
+                    arg.name == "data" && arg.content_type.as_deref() == Some("application/json");
+                if is_json_data {
+                    assert!(
+                        arg.body_schema.is_some(),
+                        "{} has no body_schema",
+                        entry.command
+                    );
+                    checked += 1;
+                } else {
+                    assert!(
+                        arg.body_schema.is_none() && arg.example.is_none(),
+                        "{} --{} has a body schema",
+                        entry.command,
+                        arg.name
+                    );
+                }
+            }
+        }
+        assert!(checked >= 10, "only {checked} --data arguments checked");
+    }
+
+    #[test]
+    fn data_carries_the_inlined_schema_and_the_first_example() {
+        let specs = specs();
+        let app = crate::build_app(&specs);
+        let schema = build(&app, &specs, &[]);
+        let data = schema
+            .commands
+            .iter()
+            .find(|entry| entry.command == "mapbox tilesets create")
+            .and_then(|entry| entry.arguments.iter().find(|arg| arg.name == "data"))
+            .expect("tilesets create --data");
+
+        let body = data.body_schema.as_ref().expect("body_schema");
+        // `recipe` is a `$ref` in the spec; inlined, its layers are here.
+        let layer = &body["properties"]["recipe"]["properties"]["layers"]["additionalProperties"];
+        assert_eq!(layer["required"][0].as_str(), Some("source"));
+        let example = data.example.as_ref().expect("example");
+        assert_eq!(example["name"].as_str(), Some("Trees"));
+        assert!(
+            example["recipe"].is_mapping(),
+            "the first example has a recipe"
         );
     }
 

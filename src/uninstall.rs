@@ -2,9 +2,8 @@
 //!
 //! Scope is deliberately narrow: this deletes the `mapbox` executable and
 //! nothing else. It does not touch `~/.mapbox` (stored credentials, lock
-//! files) or the separately-installed `tilesets` binary that `tilesets-cli`
-//! proxies to — those survive a reinstall on purpose, and `auth logout`
-//! already exists for the credential store.
+//! files) — that survives a reinstall on purpose, and `auth logout` already
+//! exists for the credential store.
 //!
 //! Unix lets a process unlink the very file it is executing from — the
 //! kernel keeps the inode alive under the open fd until the process exits,
@@ -35,9 +34,8 @@ pub fn command() -> Command {
         .long_about(
             "Remove the `mapbox` binary this process is running from.\n\n\
              Deletes only the executable. The stored credentials, settings, run history, \
-             logs and installed workflows in `~/.mapbox` stay, as does the \
-             separately-installed `tilesets` binary — run `mapbox auth logout` first to \
-             remove the stored credentials.",
+             logs and installed workflows in `~/.mapbox` stay — run `mapbox auth logout` \
+             first to remove the stored credentials.",
         )
         .arg(executor::dry_run_arg(DRY_RUN_HELP))
 }

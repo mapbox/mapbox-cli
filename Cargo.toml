@@ -51,7 +51,7 @@ unsafe_code = "deny"
 # written. There are no violations today; this keeps it that way.
 # `print_stderr` is deliberately *not* denied: warnings and progress go to
 # stderr from a dozen places on purpose, several of them outside the output
-# machinery by design (`tilesets_cli`, `http`'s timeout warning).
+# machinery by design (`http`'s timeout warning).
 print_stdout = "deny"
 # Debugging aids that should never reach a release. `dbg!` writes to stderr
 # and would sail past the rule above.

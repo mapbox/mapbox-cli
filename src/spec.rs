@@ -344,6 +344,20 @@ pub struct RequestBody {
     /// records a `--data` body's keys only when they are on this list, so a
     /// name the user made up never leaves the machine.
     pub json_fields: Vec<String>,
+    /// The JSON body's schema with the spec's local `$ref`s inlined, so
+    /// `--help` and `--schema` can show it without the rest of the spec.
+    /// `None` when the spec declares no JSON schema. Read it through
+    /// [`RequestBody::data_schema`].
+    pub json_schema: Option<Value>,
+    /// The spec's example JSON body: the first one, where it gives several.
+    pub example: Option<BodyExample>,
+}
+
+/// One of a spec's example request bodies, with its title when it has one.
+#[derive(Debug, Clone)]
+pub struct BodyExample {
+    pub summary: Option<String>,
+    pub value: Value,
 }
 
 pub const MULTIPART: &str = "multipart/form-data";
@@ -385,6 +399,16 @@ impl RequestBody {
     pub fn is_multipart(&self) -> bool {
         self.file_content_type()
             .is_some_and(|ct| essence(ct) == MULTIPART)
+    }
+
+    /// The schema and example that describe `--data`, for `--help` and
+    /// `--schema`. `None` for a text body, which `--data` sends as is, even
+    /// where the spec also declares JSON.
+    pub fn data_schema(&self) -> Option<(&Value, Option<&BodyExample>)> {
+        if self.text_content_type().is_some() {
+            return None;
+        }
+        Some((self.json_schema.as_ref()?, self.example.as_ref()))
     }
 
     /// The media type for a body that's typed text, not a file.
@@ -1358,6 +1382,8 @@ fn parse_request_body(op: &Value, full_spec: &Value) -> Option<RequestBody> {
                 content_types: vec![],
                 multipart_field: None,
                 json_fields: vec![],
+                json_schema: None,
+                example: None,
             })
         }
     };
@@ -1373,18 +1399,108 @@ fn parse_request_body(op: &Value, full_spec: &Value) -> Option<RequestBody> {
         .find(|(key, _)| key.as_str().map(essence).as_deref() == Some(MULTIPART))
         .and_then(|(_, media_type)| multipart_file_field(&media_type["schema"], full_spec));
 
-    let json_fields = content
+    let json_media = content
         .iter()
         .find(|(key, _)| key.as_str().is_some_and(is_json))
-        .map(|(_, media_type)| declared_fields(&media_type["schema"], full_spec))
+        .map(|(_, media_type)| media_type);
+    let json_fields = json_media
+        .map(|media_type| declared_fields(&media_type["schema"], full_spec))
         .unwrap_or_default();
+    let json_schema = json_media
+        .filter(|media_type| !media_type["schema"].is_null())
+        .map(|media_type| inline_refs(&media_type["schema"], full_spec, &mut vec![]));
+    let example =
+        json_media.and_then(|media_type| body_example(media_type, json_schema.as_ref(), full_spec));
 
     Some(RequestBody {
         required,
         content_types,
         multipart_field,
         json_fields,
+        json_schema,
+        example,
     })
+}
+
+/// `value` with every local `$ref` replaced by what it names. Still YAML, so
+/// mappings keep the spec's order — `serde_json::Value` would sort them.
+///
+/// A `$ref` already being expanded further up is left as it is, so a
+/// recursive schema stops instead of growing forever. Keys beside a `$ref`
+/// (a `description`, a `default`) win over the target's, as OpenAPI 3.1
+/// reads them.
+fn inline_refs(value: &Value, full_spec: &Value, expanding: &mut Vec<String>) -> Value {
+    match value {
+        Value::Mapping(map) => {
+            let target = map
+                .get("$ref")
+                .and_then(Value::as_str)
+                .filter(|reference| !expanding.iter().any(|seen| seen == reference))
+                .and_then(|reference| Some((reference, resolve_ref(full_spec, reference)?)));
+            let mut out = match target {
+                Some((reference, target)) => {
+                    expanding.push(reference.to_string());
+                    let inlined = inline_refs(target, full_spec, expanding);
+                    expanding.pop();
+                    match inlined {
+                        Value::Mapping(target) => target,
+                        other => return other,
+                    }
+                }
+                None => serde_yaml::Mapping::new(),
+            };
+            for (key, entry) in map {
+                if target.is_some() && key.as_str() == Some("$ref") {
+                    continue;
+                }
+                out.insert(key.clone(), inline_refs(entry, full_spec, expanding));
+            }
+            Value::Mapping(out)
+        }
+        Value::Sequence(items) => Value::Sequence(
+            items
+                .iter()
+                .map(|item| inline_refs(item, full_spec, expanding))
+                .collect(),
+        ),
+        Value::Tagged(tagged) => inline_refs(&tagged.value, full_spec, expanding),
+        scalar => scalar.clone(),
+    }
+}
+
+/// The media type's `example`, else its first `examples` entry, else the
+/// schema's own `example`.
+fn body_example(
+    media_type: &Value,
+    schema: Option<&Value>,
+    full_spec: &Value,
+) -> Option<BodyExample> {
+    if !media_type["example"].is_null() {
+        return Some(BodyExample {
+            summary: None,
+            value: media_type["example"].clone(),
+        });
+    }
+    let first = media_type["examples"]
+        .as_mapping()
+        .and_then(|examples| examples.values().next())
+        .map(|entry| match entry["$ref"].as_str() {
+            Some(reference) => resolve_ref(full_spec, reference).unwrap_or(entry),
+            None => entry,
+        });
+    // An entry with only an `externalValue` has nothing to show.
+    if let Some(entry) = first.filter(|entry| !entry["value"].is_null()) {
+        return Some(BodyExample {
+            summary: entry["summary"].as_str().map(str::to_string),
+            value: entry["value"].clone(),
+        });
+    }
+    schema
+        .and_then(|schema| schema.get("example"))
+        .map(|value| BodyExample {
+            summary: None,
+            value: value.clone(),
+        })
 }
 
 fn body_field_names(service: &str, operation_id: &str) -> Option<&'static [BodyField]> {
@@ -2446,6 +2562,169 @@ paths:
         let body = operation(&svc, "do-thing").body.as_ref().expect("body");
         assert!(body.accepts_json());
         assert_eq!(body.file_content_type(), None);
+        assert!(body.json_schema.is_none());
+    }
+
+    #[test]
+    fn a_json_body_schema_is_inlined_with_its_first_example() {
+        let svc = service(
+            r##"
+openapi: 3.0.0
+info: { title: T }
+paths:
+  /thing:
+    post:
+      operationId: doThing
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                child:
+                  $ref: '#/components/schemas/Thing'
+                  description: The same again.
+            examples:
+              first: { $ref: '#/components/examples/Full' }
+              second: { value: { name: b } }
+components:
+  examples:
+    Full: { summary: Every field, value: { name: a, child: {} } }
+  schemas:
+    Thing:
+      type: object
+      description: A thing.
+      properties:
+        child: { $ref: '#/components/schemas/Thing' }
+"##,
+        );
+        let body = operation(&svc, "do-thing").body.as_ref().expect("body");
+        let schema = body.json_schema.as_ref().expect("schema");
+        let child = &schema["properties"]["child"];
+        // Inlined, with the key beside the `$ref` winning over the target's;
+        // inside it, the `$ref` to itself stays a `$ref`.
+        assert_eq!(child["description"].as_str(), Some("The same again."));
+        assert_eq!(
+            child["properties"]["child"]["$ref"].as_str(),
+            Some("#/components/schemas/Thing")
+        );
+        let example = body.example.as_ref().expect("example");
+        assert_eq!(example.summary.as_deref(), Some("Every field"));
+        assert_eq!(example.value["name"].as_str(), Some("a"));
+    }
+
+    #[test]
+    fn a_media_example_wins_over_the_schema_example() {
+        let body = |media: &str| {
+            let svc = service(&format!(
+                r#"
+openapi: 3.0.0
+info: {{ title: T }}
+paths:
+  /thing:
+    post:
+      operationId: doThing
+      requestBody:
+        content:
+          application/json:
+            schema: {{ type: object, example: {{ from: schema }} }}
+            {media}
+"#
+            ));
+            operation(&svc, "do-thing")
+                .body
+                .as_ref()
+                .and_then(|body| body.example.as_ref())
+                .map(|example| {
+                    example.value["from"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+        };
+        assert_eq!(body("example: { from: media }").as_deref(), Some("media"));
+        assert_eq!(body("").as_deref(), Some("schema"));
+        // An `externalValue` has nothing to show, so the schema's example
+        // stands in.
+        assert_eq!(
+            body("examples: { a: { externalValue: 'https://example.com/a.json' } }").as_deref(),
+            Some("schema")
+        );
+    }
+
+    #[test]
+    fn a_ref_that_does_not_resolve_is_kept() {
+        let svc = service(
+            r##"
+openapi: 3.0.0
+info: { title: T }
+paths:
+  /thing:
+    post:
+      operationId: doThing
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Missing'
+              description: Gone.
+"##,
+        );
+        let body = operation(&svc, "do-thing").body.as_ref().expect("body");
+        let schema = body.json_schema.as_ref().expect("schema");
+        assert_eq!(
+            schema["$ref"].as_str(),
+            Some("#/components/schemas/Missing")
+        );
+        assert_eq!(schema["description"].as_str(), Some("Gone."));
+    }
+
+    /// The help and `--schema` show a body silently as `$ref` names or with
+    /// no example when a spec update breaks one, so the bundled specs are
+    /// held to it here instead.
+    #[test]
+    fn every_bundled_body_schema_is_whole_and_its_example_is_json() {
+        fn refs(value: &Value, out: &mut Vec<String>) {
+            match value {
+                Value::Mapping(map) => {
+                    if let Some(reference) = map.get("$ref").and_then(Value::as_str) {
+                        out.push(reference.to_string());
+                    }
+                    map.values().for_each(|entry| refs(entry, out));
+                }
+                Value::Sequence(items) => items.iter().for_each(|item| refs(item, out)),
+                _ => {}
+            }
+        }
+
+        let mut checked = 0;
+        for svc in effective_services().expect("the bundled specs parse") {
+            for op in &svc.operations {
+                let Some((schema, example)) = op.body.as_ref().and_then(|b| b.data_schema()) else {
+                    continue;
+                };
+                let mut left = vec![];
+                refs(schema, &mut left);
+                // A recursive schema would legitimately leave one; allow it
+                // here by name if a spec ever adds one.
+                assert!(
+                    left.is_empty(),
+                    "{} {}: `$ref` left in the body schema: {left:?}",
+                    svc.name,
+                    op.command_name()
+                );
+                if let Some(example) = example {
+                    assert!(
+                        serde_json::to_string(&example.value).is_ok(),
+                        "{} {}: the example is not JSON",
+                        svc.name,
+                        op.command_name()
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 10, "only {checked} body schemas checked");
     }
 
     /// `deprecated: true` is the one thing a spec can say about an
@@ -2609,7 +2888,6 @@ paths:
             crate::completion::COMMAND,
             crate::uninstall::COMMAND,
             crate::account_usage::COMMAND,
-            crate::tilesets_cli::COMMAND,
         ] {
             assert!(
                 !effective.iter().any(|entry| entry.name == reserved),

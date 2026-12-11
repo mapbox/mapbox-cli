@@ -4,8 +4,7 @@
 //! `src/mcp.rs`'s own unit tests cover the pure table/parsing logic. What
 //! they cannot cover is the actual subprocess handoff — the point of this
 //! command is shelling out to another CLI, so these run the real `mapbox`
-//! binary against a fake `claude`, the same shape
-//! `tests/tilesets_cli_proxy.rs` uses for the real `tilesets` proxy.
+//! binary against a fake `claude`.
 //!
 //! Unix-only: the stub is a shell script, which Windows would not run
 //! anyway (`MAPBOX_CLAUDE_CLI` still works with a real `.exe` there, but

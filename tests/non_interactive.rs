@@ -39,7 +39,6 @@ fn command(home: &Path) -> Command {
         .env("MAPBOX_INTERNAL_CLI_TOKEN_URL", "http://127.0.0.1:9/")
         .env("MAPBOX_INTERNAL_TOKENS_URL", "http://127.0.0.1:9/");
     cmd.env_remove("MAPBOX_ACCESS_TOKEN")
-        .env_remove("MapboxAccessToken")
         .env_remove("MAPBOX_USERNAME")
         .env_remove("MAPBOX_OUTPUT")
         // Off: these tests hold a run to leaving nothing on disk; what
@@ -348,7 +347,6 @@ fn under_a_pty(home: &Path, out_path: &Path, args: &str, expect: &str) -> Option
         let output = Command::new("script")
             .args(argv)
             .env_remove("MAPBOX_ACCESS_TOKEN")
-            .env_remove("MapboxAccessToken")
             .env_remove("MAPBOX_USERNAME")
             .env_remove("MAPBOX_OUTPUT")
             .env_remove("MAPBOX_YES")

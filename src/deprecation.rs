@@ -13,8 +13,12 @@
 //! caller collecting stdout must still get a clean document. `--schema` does
 //! not come through here at all — it describes rather than runs, and carries
 //! `deprecated` as a field instead.
+//!
+//! A command already removed is answered here too, by [`removed`].
 
-use crate::output;
+use crate::output::{self, CliError};
+use crate::remedy::Remedy;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 
 /// A command name this CLI is retiring on its own account.
 ///
@@ -23,7 +27,7 @@ use crate::output;
 /// see [`crate::spec::Operation`]'s `deprecated`.
 pub struct Deprecation {
     /// The command as [`crate::typed_path`] reports it, minus `mapbox`:
-    /// `styles get`, `styles draft get`, `auth whoami`, `tilesets-cli`.
+    /// `styles get`, `styles draft get`, `auth whoami`.
     ///
     /// Two shapes are not keys here, and both look like they should be.
     /// **An alias cannot be named**: clap resolves one to its canonical name
@@ -31,8 +35,8 @@ pub struct Deprecation {
     /// an alias means making it a command of its own. **A bare service
     /// cannot be named** either: every service, and every intermediate
     /// command group, sets `subcommand_required(true)`, so `mapbox styles`
-    /// and `mapbox styles draft` both fail at parse and no lookup happens. `tilesets-cli` is the one exception, being a command
-    /// rather than a service. `every_deprecated_command_is_a_typeable_path`
+    /// and `mapbox styles draft` both fail at parse and no lookup happens.
+    /// `every_deprecated_command_is_a_typeable_path`
     /// in `main.rs` rejects both.
     pub command: &'static str,
     /// The crate version that deprecated it, so the warning can say how long
@@ -90,6 +94,58 @@ pub fn warn_endpoint(op: &crate::spec::Operation, command: &str) {
         return;
     }
     output::progress(&endpoint_notice(command));
+}
+
+/// A removed command. It is not in the command tree, so help, completion and
+/// clap's suggestions never offer it, and a command line naming it fails to
+/// parse.
+pub const REMOVED_COMMAND: &str = "tilesets-cli";
+
+/// Where [`REMOVED_COMMAND`]'s users should go instead.
+pub const REMOVED_COMMAND_REPLACEMENTS: [&str; 2] = ["tilesets", "datasources"];
+
+/// The error to report in place of `err`, when `err` is `root`, the command
+/// that parsed, refusing [`REMOVED_COMMAND`]. Asking clap rather than
+/// scanning argv keeps a value that happens to be `tilesets-cli` from
+/// counting. Nothing typed is echoed, since a word after the name can be a
+/// token.
+pub fn removed(err: &clap::Error, root: &clap::Command) -> Option<CliError> {
+    if err.kind() != ErrorKind::InvalidSubcommand {
+        return None;
+    }
+    match err.get(ContextKind::InvalidSubcommand) {
+        Some(ContextValue::String(name)) if name == REMOVED_COMMAND => {}
+        _ => return None,
+    }
+    // The error doesn't say which command refused the name, but its usage
+    // line is that command's. Under `mapbox styles` the name is just an
+    // unknown subcommand. The binary's name is skipped: clap takes it from
+    // argv, so on Windows the error says `mapbox.exe`.
+    let after_bin_name = |usage: String| -> String {
+        usage
+            .split_whitespace()
+            .skip(2)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    match err.get(ContextKind::Usage) {
+        Some(ContextValue::StyledStr(usage))
+            if after_bin_name(usage.to_string())
+                == after_bin_name(root.clone().render_usage().to_string()) => {}
+        _ => return None,
+    }
+    let [first, second] = REMOVED_COMMAND_REPLACEMENTS;
+    let remedy = Remedy::default()
+        .with_fix(&format!("Use `mapbox {first}` or `mapbox {second}`."))
+        .with_action(Some(format!("mapbox {first} --help")))
+        .with_action(Some(format!("mapbox {second} --help")));
+    Some(
+        CliError::new(
+            "usage",
+            format!("`mapbox {REMOVED_COMMAND}` has been removed."),
+        )
+        .with_remedy(remedy),
+    )
 }
 
 /// Kept apart from the printing so the wording is testable without a
@@ -161,6 +217,53 @@ mod tests {
             "{notice}"
         );
         assert!(!notice.contains("will be removed"), "{notice}");
+    }
+
+    /// What clap says about this command line, handed to [`removed`] the way
+    /// `main` does.
+    fn parsed(args: &[&str]) -> Option<CliError> {
+        parsed_as("mapbox", args)
+    }
+
+    fn parsed_as(bin: &str, args: &[&str]) -> Option<CliError> {
+        let specs = crate::spec::effective_services().expect("the bundled specs parse");
+        let parser = crate::help_layout::for_parsing(crate::build_app(&specs));
+        let err = parser
+            .clone()
+            .try_get_matches_from(std::iter::once(bin).chain(args.iter().copied()))
+            .expect_err("the line is refused");
+        removed(&err, &parser)
+    }
+
+    #[test]
+    fn the_binary_name_does_not_matter() {
+        assert!(parsed_as("mapbox.exe", &["tilesets-cli"]).is_some());
+        assert!(parsed_as("mapbox.exe", &["styles", "tilesets-cli"]).is_none());
+    }
+
+    #[test]
+    fn only_clap_refusing_the_removed_name_is_answered() {
+        let err = parsed(&["--debug", "tilesets-cli", "upload-source", "user", "src"])
+            .expect("the removed command is recognized");
+        assert_eq!(err.code, "usage");
+        assert_eq!(
+            err.fix.as_deref(),
+            Some("Use `mapbox tilesets` or `mapbox datasources`.")
+        );
+        assert_eq!(
+            err.next_actions,
+            ["mapbox tilesets --help", "mapbox datasources --help"]
+        );
+
+        // Anything after the name is the old command's, `--help` included.
+        assert!(parsed(&["tilesets-cli", "--help"]).is_some());
+        assert!(parsed(&["help", "tilesets-cli"]).is_some());
+
+        assert!(parsed(&["tileset", "list"]).is_none());
+        // Under a service it is an ordinary unknown subcommand.
+        assert!(parsed(&["styles", "tilesets-cli"]).is_none());
+        assert!(parsed(&["tilesets", "tilesets-cli"]).is_none());
+        assert!(parsed(&["help", "styles", "tilesets-cli"]).is_none());
     }
 
     #[test]

@@ -51,7 +51,6 @@ fn command() -> Command {
         .env("MAPBOX_INTERNAL_CLI_TOKEN_URL", "http://127.0.0.1:9/")
         .env("MAPBOX_INTERNAL_TOKENS_URL", "http://127.0.0.1:9/");
     cmd.env_remove("MAPBOX_ACCESS_TOKEN")
-        .env_remove("MapboxAccessToken")
         .env_remove("MAPBOX_USERNAME")
         .env_remove("MAPBOX_OUTPUT")
         .env_remove("MAPBOX_YES")
@@ -111,7 +110,6 @@ fn a_file_where_the_credential_directory_goes_fails_before_the_browser() {
         .env("MAPBOX_INTERNAL_TOKENS_URL", "http://127.0.0.1:9/")
         .args(["-o", "text", "auth", "login"])
         .env_remove("MAPBOX_ACCESS_TOKEN")
-        .env_remove("MapboxAccessToken")
         .env_remove("MAPBOX_CONFIG_DIR")
         .env("HOME", &home)
         .output()
@@ -170,7 +168,6 @@ fn a_command_that_is_not_about_credentials_warns_in_one_line() {
         .env("MAPBOX_INTERNAL_TOKENS_URL", "http://127.0.0.1:9/")
         .args(["-o", "text", "styles", "list"])
         .env_remove("MAPBOX_ACCESS_TOKEN")
-        .env_remove("MapboxAccessToken")
         .env_remove("MAPBOX_USERNAME")
         .env_remove("MAPBOX_CONFIG_DIR")
         .env("HOME", &home)

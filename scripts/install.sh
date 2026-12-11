@@ -1,8 +1,7 @@
 #!/bin/sh
 # Installs the `mapbox` CLI: resolve the target from uname, read the channel
 # manifest, download the artifact it names, verify its SHA-256, move the binary
-# into place — then offer to set up the Tilesets CLI that `mapbox tilesets-cli`
-# proxies to.
+# into place.
 #
 # Three constraints that are easy to break:
 #
@@ -42,10 +41,6 @@ INSTALL_DIR="${MAPBOX_INSTALL_DIR:-$HOME/.local/bin}"
 # this script is served on its own, so a repository rename has to be a single
 # edit here and a single edit there.
 REPO='https://github.com/mapbox/mapbox-cli'
-
-# yes or no to answer the Tilesets CLI prompt ahead of time. Unset means ask
-# when there is a terminal, and no when there isn't.
-INSTALL_TILESETS="${MAPBOX_INSTALL_TILESETS:-}"
 
 # The install dir goes on PATH through the shell's profile unless this is set,
 # the same switch, read the same way, as install.ps1's registry edit: a fresh
@@ -232,8 +227,8 @@ ask_note() { printf '    %s%s%s\n' "$DIM" "$*" "$RESET"; }
 # Inside an ask_note: the command in the accent color, then back to dim.
 ask_cmd() { printf '%s%s%s%s' "$RESET" "$ACCENT" "$1" "$RESET$DIM"; }
 
-# Runs a command that can take a while and talks while it does (pipx, pip, a
-# coding agent's own `mcp add`). At a terminal, a spinner and the label sit on
+# Runs a command that can take a while and talks while it does (a coding
+# agent's own `mcp add`). At a terminal, a spinner and the label sit on
 # one line with the command's latest output dimmed under it, both erased when
 # it ends; elsewhere the label is printed once. Everything goes to <log>
 # either way, for a caller to show in full when it is the diagnosis.
@@ -288,7 +283,7 @@ run_live() { # label log stdout-file command...
     # up one line to start each frame, so a wrapped one pushes every frame
     # after it a line further down. So the log line is cut to what fits after
     # its indent, and line wrap is off while the spinner runs, which also
-    # covers a character drawn two columns wide (pipx's emoji) that a cut by
+    # covers a character drawn two columns wide (an emoji) that a cut by
     # character count lets through.
     run_width="$(stty size </dev/tty 2>/dev/null | cut -d' ' -f2)"
     # A pty with no size set, such as script(1)'s, reports 0: unknown, not narrow.
@@ -426,7 +421,7 @@ EOF
             cat >&2 <<EOF
 Or use WSL, and this script installs the Linux build there unchanged: open a
 WSL shell (wsl --install, if you have not already) and run this same command
-in it. That is also the only place mapbox tilesets-cli works.
+in it.
 
 Or build from source: ${REPO}
 EOF
@@ -874,8 +869,7 @@ fi
 # Under `curl ... | sh` stdin is the script, so a prompt has to come from the
 # terminal directly. /dev/tty exists as a device inside a container with no
 # terminal attached and fails only on open, so open it to find out. Shared by
-# both optional steps below, Tilesets and the coding agent skill — neither
-# owns it.
+# the optional steps below — none of them owns it.
 have_tty() {
     [ -c /dev/tty ] || return 1
     (exec 3</dev/tty) 2>/dev/null
@@ -897,13 +891,6 @@ is_yes() {
     esac
 }
 
-is_no() {
-    case "$1" in
-        n | N | no | No | NO | false | FALSE | 0) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
 # --- Coding agent skill ------------------------------------------------------
 #
 # Most machines running this script have no coding agent installed at all,
@@ -914,8 +901,7 @@ is_no() {
 # whatever directory the shell happened to be in, which has no relation to
 # a project.
 #
-# Past that point this asks, the same way the Tilesets CLI below does:
-# writing into a directory this CLI does not own and downloading a whole
+# Past that point this asks: writing into a directory this CLI does not own and downloading a whole
 # separate library is a bigger ask than a one-line telemetry notice, and an
 # install nobody consented to is not a feature. An interactive terminal
 # asks and installs only on yes; no terminal says nothing was installed and
@@ -1115,162 +1101,6 @@ if agent_setup_allowed && { [ "$agents_found" = yes ] || [ -d "${HOME}/.vscode" 
     fi
     STEP_INDENT='  '
 fi
-
-# --- The Tilesets CLI ------------------------------------------------------
-#
-# `mapbox tilesets-cli` execs a separately installed `tilesets`. When an
-# install was tried and failed, what is printed says the same thing as
-# `launch_failed` in src/tilesets_cli.rs, in another language; keep the two in
-# step. A plain "no" gets one line instead, since `mapbox tilesets-cli` prints
-# the full version itself the first time it is run without one.
-
-tilesets_instructions() {
-    cat <<EOF
-
-    To set it up later — the same instructions mapbox tilesets-cli prints when
-    it cannot find it:
-
-        pipx install mapbox-tilesets            # recommended, keeps it isolated
-        python3 -m pip install --user mapbox-tilesets
-
-    If it lands somewhere not on your PATH, point the CLI straight at it:
-
-        export MAPBOX_TILESETS_CLI=/path/to/tilesets
-
-    Docs: https://github.com/mapbox/tilesets-cli
-EOF
-}
-
-# `src/tilesets_cli.rs`'s `launch_failed` names this same requirement when
-# `tilesets` can't be found; change one and change the other.
-python3_at_least_310() {
-    command -v python3 >/dev/null 2>&1 || return 1
-    python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' \
-        </dev/null >/dev/null 2>&1
-}
-
-# A distro-packaged interpreter marks itself externally managed (PEP 668) and
-# refuses `pip install --user` outright — Debian 12 and Ubuntu 23.04 onward,
-# which is most Linux installs. Running pip there is a guess whose answer is
-# already known, so ask the marker file rather than asking pip.
-python3_externally_managed() {
-    python3 -c 'import os, sysconfig, sys; sys.exit(0 if os.path.exists(os.path.join(sysconfig.get_path("stdlib"), "EXTERNALLY-MANAGED")) else 1)' \
-        </dev/null >/dev/null 2>&1
-}
-
-# pipx and pip talk at length (emoji included), and once they are done say
-# nothing the step line after them does not, so run_live shows them only
-# while they run.
-TILESETS_LOG="${WORK_DIR}/tilesets-install.log"
-
-# 0 installed, 1 an installer ran and failed, 2 no interpreter to install with,
-# 3 an interpreter that will not be installed into.
-# Children get </dev/null because stdin is still the rest of this script.
-install_tilesets() {
-    if command -v pipx >/dev/null 2>&1; then
-        run_live "Installing the Tilesets CLI with pipx ${DIM}(this can take a minute)${RESET}" "$TILESETS_LOG" '' \
-            pipx install mapbox-tilesets || return 1
-        return 0
-    fi
-    if python3_at_least_310; then
-        if python3_externally_managed; then
-            return 3
-        fi
-        run_live "Installing the Tilesets CLI with pip --user ${DIM}(pipx is not installed)${RESET}" "$TILESETS_LOG" '' \
-            python3 -m pip install --user mapbox-tilesets || return 1
-        return 0
-    fi
-    return 2
-}
-
-tilesets_step() {
-    # Honor MAPBOX_TILESETS_CLI, the override the CLI itself respects: someone
-    # who has pointed it at a particular executable has already made this
-    # decision, whether or not that executable is currently there.
-    if [ -n "${MAPBOX_TILESETS_CLI:-}" ]; then
-        if [ -x "${MAPBOX_TILESETS_CLI}" ]; then
-            step_ok "Found Tilesets CLI: ${MAPBOX_TILESETS_CLI} (MAPBOX_TILESETS_CLI)"
-        else
-            step_warn "MAPBOX_TILESETS_CLI points at ${MAPBOX_TILESETS_CLI}, where there is no"
-            step_detail "executable. mapbox tilesets-cli will fail until that is corrected or unset."
-        fi
-        return
-    fi
-
-    if command -v tilesets >/dev/null 2>&1; then
-        step_ok "Found Tilesets CLI: $(tilesets --version 2>/dev/null </dev/null || command -v tilesets)"
-        return
-    fi
-
-    answer=''
-    if [ -n "$INSTALL_TILESETS" ]; then
-        if is_yes "$INSTALL_TILESETS"; then
-            answer=yes
-        elif is_no "$INSTALL_TILESETS"; then
-            answer=no
-        else
-            step_warn "MAPBOX_INSTALL_TILESETS=${INSTALL_TILESETS} is neither yes nor no; not installing."
-            answer=no
-        fi
-    elif have_tty; then
-        # mapbox is already on disk and has answered --version by now, and the
-        # step lines above say so: this is an extra, offered as one.
-        answer="$(ask "  ${ACCENT}${BOLD}${MARK_ASK}${RESET} ${BOLD}Install the Tilesets CLI too?${RESET} ${DIM}Only the${RESET} ${ACCENT}mapbox tilesets-cli${RESET} ${DIM}command needs it. [y/N]${RESET} ")" ||
-            answer=''
-        if is_yes "$answer"; then
-            answer=yes
-        else
-            answer=no
-        fi
-        STEP_INDENT='    '
-    else
-        # No terminal: a provisioner, a Docker build, CI. Do not block, and do
-        # not assume yes — mutating someone's Python environment unasked is
-        # exactly what the prompt exists to avoid.
-        answer=no
-    fi
-
-    if [ "$answer" != yes ]; then
-        step_skip "Tilesets CLI is not installed. Only the ${ACCENT}mapbox tilesets-cli${RESET} command needs it."
-        step_detail "${DIM}Install it later with: pipx install mapbox-tilesets${RESET}"
-        return
-    fi
-
-    # The `if` keeps a failed install from tripping `set -e`; its status is
-    # read in the else branch.
-    if install_tilesets; then
-        if command -v tilesets >/dev/null 2>&1; then
-            step_ok "Installed Tilesets CLI: $(tilesets --version 2>/dev/null </dev/null || echo tilesets)"
-        else
-            user_bin="$(python3 -m site --user-base 2>/dev/null </dev/null || true)"
-            step_warn "Installed mapbox-tilesets, but tilesets is not on your PATH."
-            if [ -n "$user_bin" ]; then
-                step_detail "Look in ${user_bin}/bin, then add that to PATH or set MAPBOX_TILESETS_CLI."
-            else
-                step_detail "Add its directory to PATH, or set MAPBOX_TILESETS_CLI to the executable."
-            fi
-        fi
-    else
-        rc=$?
-        if [ "$rc" = 2 ]; then
-            step_warn "Cannot install it here: no pipx, and no Python 3.10+ interpreter to use instead."
-        elif [ "$rc" = 3 ]; then
-            step_warn "Cannot install it here: this python3 is managed by your OS (PEP 668)."
-            step_detail "It refuses a pip --user install, and there is no pipx to use instead."
-            step_detail "Install pipx first — apt install pipx, or brew install pipx — and the"
-            step_detail "first command below is the one that works."
-        else
-            step_warn "The Tilesets CLI install did not succeed. The installer said:"
-            echo ""
-            tail -n 20 "$TILESETS_LOG" | sed "s/^/${STEP_INDENT}  /"
-        fi
-        # Its text is indented for a top-level step; shift it to match.
-        tilesets_instructions | sed "s/^\\(.\\)/${STEP_INDENT#  }\\1/"
-    fi
-}
-
-tilesets_step
-STEP_INDENT='  '
 
 # The log closes the step list: it is the record of those steps, and where
 # to look again at anything above that went by too fast or went wrong.

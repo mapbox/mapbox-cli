@@ -31,6 +31,11 @@ that may never merge. They are not releases and are not listed here.
 - **Breaking**: `install.sh` no longer offers to install the Python Tilesets
   CLI, and `install.ps1` no longer mentions it. `MAPBOX_INSTALL_TILESETS` is
   ignored.
+- **Breaking**: `mapbox styles draft delete <style>` prints
+  `Deleted the draft of <style>.` instead of `Deleted <style>.` in text
+  output. A delete whose API path ends past the id now names the part it
+  removes, so `tilesets delete-recipe` doesn't read as deleting the
+  tileset. `-o json` is unchanged.
 - The `mapbox · v<version>` banner is no longer printed when stdout is
   captured or redirected, as in `id=$(mapbox …)` or `mapbox … > file`,
   only when both stdout and stderr are a terminal. It is on stderr, so

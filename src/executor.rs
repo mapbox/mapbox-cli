@@ -1444,7 +1444,24 @@ fn empty_success_text(op: &Operation, matches: &ArgMatches) -> String {
         .next_back()
         .cloned();
 
+    // `DELETE …/{id}/recipe` deletes the recipe, not `{id}`, and a line
+    // naming only the id reads as the bigger delete.
+    let subject = match (subject, trailing_literal(&op.path_template)) {
+        (Some(id), Some(part)) if op.method.eq_ignore_ascii_case("DELETE") => {
+            Some(format!("the {part} of {id}"))
+        }
+        (subject, _) => subject,
+    };
+
     empty_success_line(&op.method, subject.as_deref())
+}
+
+/// The one segment after a path's last placeholder: `recipe` in
+/// `/tilesets/v2/{account}.{id}/recipe`.
+fn trailing_literal(path: &str) -> Option<&str> {
+    let (_, rest) = path.rsplit_once('}')?;
+    let part = rest.strip_prefix('/')?;
+    (!part.is_empty() && !part.contains('/')).then_some(part)
 }
 
 /// The sentence itself, apart from where its two inputs came from.
@@ -2282,6 +2299,48 @@ mod tests {
             "Done ckstyle1."
         );
         assert_eq!(empty_success_line("PUT", None), "Done.");
+    }
+
+    /// The line a real command prints for an empty success.
+    fn empty_success_text_for(service: &str, args: &[&str]) -> String {
+        let svc = crate::spec::effective_services()
+            .expect("the bundled specs parse")
+            .into_iter()
+            .find(|svc| svc.name == service)
+            .expect("the service");
+        let root = crate::build_app(std::slice::from_ref(&svc))
+            .try_get_matches_from(["mapbox", service].iter().chain(args))
+            .expect("the arguments parse");
+        let (_, mut matches) = root.subcommand().expect("the service");
+        let mut path = vec![];
+        while let Some((name, sub)) = matches.subcommand() {
+            path.push(name.to_string());
+            matches = sub;
+        }
+        let op = svc
+            .operations
+            .iter()
+            .find(|op| op.command_path == path)
+            .expect("the operation");
+        super::empty_success_text(op, matches)
+    }
+
+    /// A delete of one part of a resource names the part, so it does not
+    /// read as the delete of the whole.
+    #[test]
+    fn deleting_part_of_a_resource_names_the_part() {
+        assert_eq!(
+            empty_success_text_for("tilesets", &["delete-recipe", "trees"]),
+            "Deleted the recipe of trees."
+        );
+        assert_eq!(
+            empty_success_text_for("styles", &["draft", "delete", "ckstyle1"]),
+            "Deleted the draft of ckstyle1."
+        );
+        assert_eq!(
+            empty_success_text_for("tilesets", &["delete", "trees"]),
+            "Deleted trees."
+        );
     }
 
     /// The session endpoints answer 200 with an empty body but change no

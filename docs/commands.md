@@ -64,6 +64,7 @@ Every command, as `group.command`. Some nest: `styles.draft.get` is typed
 [db.datasources.list](#mapbox-db-datasources-list) ·
 [db.datasources.get](#mapbox-db-datasources-get) ·
 [db.datasources.create](#mapbox-db-datasources-create) ·
+[db.datasources.update-properties](#mapbox-db-datasources-update-properties) ·
 [db.datasources.get-version](#mapbox-db-datasources-get-version) ·
 [db.datasources.set-branch](#mapbox-db-datasources-set-branch) ·
 [db.datasources.delete-branch](#mapbox-db-datasources-delete-branch) ·
@@ -126,10 +127,12 @@ Every command, as `group.command`. Some nest: `styles.draft.get` is typed
 [tilesets.delete](#mapbox-tilesets-delete) ·
 [tilesets.get-recipe](#mapbox-tilesets-get-recipe) ·
 [tilesets.update-recipe](#mapbox-tilesets-update-recipe) ·
+[tilesets.delete-recipe](#mapbox-tilesets-delete-recipe) ·
 [tilesets.validate-recipe](#mapbox-tilesets-validate-recipe) ·
 [tilesets.quote-publish](#mapbox-tilesets-quote-publish) ·
 [tilesets.publish](#mapbox-tilesets-publish) ·
 [tilesets.list-jobs](#mapbox-tilesets-list-jobs) ·
+[tilesets.list-account-jobs](#mapbox-tilesets-list-account-jobs) ·
 [tilesets.get-job](#mapbox-tilesets-get-job) ·
 [tilesets.get-tilejson](#mapbox-tilesets-get-tilejson) ·
 [tilesets.get-tile](#mapbox-tilesets-get-tile) ·
@@ -508,7 +511,7 @@ hand-authored specs versioned in this repo's own `custom-openapi/`, see
 decided per operation, by an `x-mapbox-cli-command` extension the sync
 writes onto it, not by which file it was parsed from — so `sprites` is
 five operations out of the styles spec, and `tilesets` is Tilesets API
-v2's thirteen plus one each out of the raster-tiles, vector-tiles and
+v2's fifteen plus one each out of the raster-tiles, vector-tiles and
 tilequery specs. Names that
 used to be command groups — `maps`, `vectortiles`, `tilequery`,
 `static-images` and `static-tiles` — are gone because their last operation
@@ -517,7 +520,7 @@ moved to `tilesets` or `static`.
 | Command group | Operations |
 | --- | --- |
 | [`accounts`](#accounts) | **3** |
-| [`db`](#db) | **7** |
+| [`db`](#db) | **8** |
 | [`feedback`](#feedback) | **3** |
 | [`fonts`](#fonts) | **3** |
 | [`geocoder`](#geocoder) | **3** |
@@ -525,9 +528,9 @@ moved to `tilesets` or `static`.
 | [`sprites`](#sprites) | **5** |
 | [`static`](#static) | **2** |
 | [`styles`](#styles) | **9** |
-| [`tilesets`](#tilesets) | **16** |
+| [`tilesets`](#tilesets) | **18** |
 
-The [Contents](#contents) list above names every one of the 61.
+The [Contents](#contents) list above names every one of the 64.
 
 **Everything else the Mapbox specs describe is not here at all.** Not
 hidden, not shipped as a command that refuses: absent from the spec content
@@ -1040,21 +1043,21 @@ Commands for the
 typed `mapbox db datasources <command>`. Each upload
 to a datasource makes a numbered version, and named branches point at
 versions. A new datasource has no versions and no branches; an upload
-writes to `main` unless it names another branch. Seven operations, and
+writes to `main` unless it names another branch. Eight operations, and
 `upload`, which sends the start step that is withheld as a command of its
 own, see [above](#api-command-groups). `validate-geojson` is not an
 operation: it checks a file before an upload, locally.
 
 `list` needs `datasources:list`; `get`, `get-version` and `upload-status`
-need `datasources:read`; `create`, `set-branch` and `delete-branch` need
-`datasources:write`; `upload` needs `datasources:read` and
+need `datasources:read`; `create`, `update-properties`, `set-branch` and
+`delete-branch` need `datasources:write`; `upload` needs `datasources:read` and
 `datasources:write`. `mapbox auth login` asks for all three, so anyone who
 logged in before it did needs to run it again: the scope set is fixed when
 the login client registers.
 
-The captures below were run live on 2026-12-08, with the account and ids
-replaced: `list`, `get` and `get-version` with a token from
-`mapbox auth login`, the others with a secret token that has
+Unless a section says otherwise, the captures below were run live on
+2026-12-08, with the account and ids replaced: `list`, `get` and
+`get-version` with a token from `mapbox auth login`, the others with a secret token that has
 `datasources:write`. They predate the move under `db`: the command names
 the CLI prints in them were updated by hand, not re-captured.
 
@@ -1211,6 +1214,56 @@ The second example with `-o json`; `-o text` renders it as a field list:
 ```json
 {"display_name":"Volcanoes","id":"volcanoes","owner":"user"}
 ```
+
+### `mapbox db datasources update-properties`
+
+Set or clear a datasource's display name. It applies to the datasource as a
+whole, not to a version, and changes no data. Requires `datasources:write`.
+
+#### Parameters
+
+`<id>` is the datasource's id.
+
+`--data` is required: `{"display_name": "<name>"}` to set the name, 1 to 255
+characters, or `{"display_name": null}` to clear it. Any other field is
+rejected with 400.
+
+`--dry-run` prints the request without sending it.
+
+#### Examples
+
+```sh
+mapbox db datasources update-properties earthquakes --username user \
+  --data '{"display_name": "Global earthquakes"}'
+mapbox db datasources update-properties earthquakes --username user \
+  --data '{"display_name": null}'
+```
+
+#### Outputs
+
+The first example. Not captured live: the response is the API's documented
+example.
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+display_name  Global earthquakes
+id            earthquakes
+owner         user
+
+Tip: `-o json` for the response as the API sent it.
+```
+
+</td><td>
+
+```json
+{"display_name":"Global earthquakes","id":"earthquakes","owner":"user"}
+```
+
+</td></tr>
+</table>
 
 ### `mapbox db datasources get-version`
 
@@ -3949,12 +4002,15 @@ mapbox styles draft delete ckstyle00000000000000004d --username user
 
 #### Outputs
 
+The text line was updated by hand when it started naming the draft; the
+rest is the live capture.
+
 <table>
 <tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
 <tr><td>
 
 ```
-Deleted ckstyle00000000000000004d.
+Deleted the draft of ckstyle00000000000000004d.
 ```
 
 </td><td>
@@ -3971,16 +4027,15 @@ published style with `"draft": false`. Confirmed on a style whose draft URL
 had never been fetched, so no cached copy could stand in for the answer.
 
 ⚠️ It also answers 204 for a style id that does not exist — verified against
-`zzznosuchstylexyz000000000`, which says `Deleted zzznosuchstylexyz000000000.`
-and exits 0, while `styles delete` on the same id returns 404. **The
-confirmation is not evidence the style existed**, and there is no prompt
-beforehand.
+`zzznosuchstylexyz000000000`, which confirms the delete and exits 0, while
+`styles delete` on the same id returns 404. **The confirmation is not
+evidence the style existed**, and there is no prompt beforehand.
 
 ---
 
 ## Tilesets
 
-Tilesets on Tilesets API v2, plus tiles by tileset id. Thirteen operations
+Tilesets on Tilesets API v2, plus tiles by tileset id. Fifteen operations
 come from Tilesets API v2: create a tileset, edit its recipe, publish it and
 follow the job. The other three fetch tiles: raster from the Raster Tiles
 API, vector from the Vector Tiles API, and `query` from the Tilequery API.
@@ -4002,9 +4057,9 @@ Publishing takes two steps. `quote-publish` prices the publish and returns
 a quote id, and `publish --quote <id>` publishes only if that quote still
 describes the publish.
 
-Every command below was run live on 2026-12-08 with a token from
-`mapbox auth login`, and the captures are that run, with the account
-replaced. The write commands ran on a throwaway tileset, `trees`, which was
+Unless a section says otherwise, every command below was run live on
+2026-12-08 with a token from `mapbox auth login`, and the captures are
+that run, with the account replaced. The write commands ran on a throwaway tileset, `trees`, which was
 deleted afterwards. Responses the run did not produce, such as a publish
 with nothing new to tile, are the API's documented examples and say so.
 
@@ -4348,6 +4403,49 @@ Live:
 </td></tr>
 </table>
 
+### `mapbox tilesets delete-recipe`
+
+Delete the working recipe, the `preview` tag and every preview version. The
+published `latest` tag and its versions stay, so published tiles keep
+serving. `publish` fails with 422 until a new recipe is set with
+[`update-recipe`](#mapbox-tilesets-update-recipe). Deleting the recipe of a
+tileset that has none succeeds. Asks for confirmation at a terminal, like
+every `DELETE`; `--yes` skips it.
+
+#### Parameters
+
+`<id>` is the tileset id within the account.
+
+`--dry-run` prints the request without sending it and without asking.
+
+#### Examples
+
+```sh
+mapbox tilesets delete-recipe trees --username user
+```
+
+#### Outputs
+
+The API answers `204` with no body. Not captured live: this is what the CLI
+prints for that `204`.
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+Deleted the recipe of trees.
+```
+
+</td><td>
+
+```json
+{"command":"tilesets delete-recipe","ok":true,"status":204}
+```
+
+</td></tr>
+</table>
+
 ### `mapbox tilesets validate-recipe`
 
 Check a recipe without storing it. Requires `tilesets:write`, but no
@@ -4577,6 +4675,56 @@ Docs: https://docs.mapbox.com/api/maps/
 
 </td></tr>
 </table>
+
+### `mapbox tilesets list-account-jobs`
+
+The publish jobs of every Tilesets API v2 tileset in the account, newest
+first, one page at a time (see [One page at a time](#one-page-at-a-time)).
+Jobs of tilesets/v1 tilesets are not listed. Unlike `list-jobs`, nothing
+matching is an empty list, not a 404.
+
+#### Parameters
+
+| Parameter | Effect |
+| --- | --- |
+| `--stage <stage>` | Only jobs in this stage: `preprocess`, `queued`, `processing`, `superseded`, `failed`, `success` or `complete`. |
+| `--limit <n>` | How many to return on this page, 1 to 500. |
+| `--start <cursor>` | The cursor the previous page's `More results` tip names. |
+
+#### Examples
+
+```sh
+mapbox tilesets list-account-jobs --username user --limit 2
+mapbox tilesets list-account-jobs --username user --stage failed
+```
+
+#### Outputs
+
+Live on 2026-12-11, with the account replaced and the cursor cut:
+
+```
+ID                         COMPLETED      CREATED        TILESETID
+uqvbr3q5yn13x1zp0bznsh1mp  1796992836250  1796992781715  user.cli-desc-1796992545
+d4yny1dwmq7xvtoq20h4wwii3  1796992265585  1796992258852  user.cli-playground-1796991923
+
+Tips:
+  To see one row: add `--id uqvbr3q5yn13x1zp0bznsh1mp`
+  More results: add `--limit 2 --start eyJhY2NvdW50Ijoi…` for the next page.
+```
+
+`-o json` prints each job whole:
+
+```json
+[{"account":"user","completed":1796992836250,"created":1796992781715,"cu":0.34,"errors":[],"filesize":112,"id":"uqvbr3q5yn13x1zp0bznsh1mp","published_by_client":"studio","stage":"success","tilesetId":"user.cli-desc-1796992545"},{"account":"user","completed":1796992265585,"created":1796992258852,"cu":0.34,"errors":[],"filesize":112,"id":"d4yny1dwmq7xvtoq20h4wwii3","published_by_client":"studio","stage":"success","tilesetId":"user.cli-playground-1796991923"}]
+```
+
+The second example, live, with no failed jobs:
+
+```
+(none)
+
+Tip: `-o json` for the response as the API sent it.
+```
 
 ### `mapbox tilesets get-job`
 

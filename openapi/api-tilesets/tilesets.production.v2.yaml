@@ -541,6 +541,40 @@ paths:
       x-mapbox-cli-command:
       - tilesets
       - update-recipe
+    delete:
+      tags:
+      - Recipes
+      operationId: deleteRecipe
+      summary: Delete the working recipe
+      x-mapbox-docs-examples:
+      - example-id: deleted
+        title: Delete the working recipe
+        request:
+          account: penny
+          id: trees
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      description: |
+        Removes the working recipe, the `preview` tag, and every preview version,
+        returning the tileset to the state of one created without a recipe. The
+        published `latest` tag and its versions are untouched, so published tiles
+        keep serving. Publishing fails with a 422 until a new recipe is added.
+        Deleting the recipe of a tileset that has none succeeds.
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      x-mapbox-cli-command:
+      - tilesets
+      - delete-recipe
   /tilesets/v2/validateRecipe:
     put:
       tags:
@@ -996,6 +1030,80 @@ paths:
       x-mapbox-cli-command:
       - tilesets
       - get-job
+  /tilesets/v2/{account}/jobs:
+    parameters:
+    - $ref: '#/components/parameters/Account'
+    get:
+      tags:
+      - Publishing
+      operationId: listAccountJobs
+      summary: List publish jobs for an account
+      x-mapbox-docs-examples:
+      - example-id: jobs
+        title: List an account's publish jobs
+        request:
+          account: penny
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      description: |
+        Returns the publish jobs of the account's tilesets/v2 tilesets, newest first
+        by default, paginated via the `Link` header like the tileset list. Jobs of
+        tilesets/v1 tilesets are listed by the v1 API only. Owner only. An account with
+        no matching jobs returns an empty list.
+      parameters:
+      - name: stage
+        in: query
+        description: Restrict to jobs in this stage.
+        schema:
+          $ref: '#/components/schemas/JobStage'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Start'
+      responses:
+        '200':
+          description: The account's jobs.
+          headers:
+            Link:
+              $ref: '#/components/headers/Link'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Job'
+              examples:
+                jobs:
+                  value:
+                  - id: cl4fj2hkw0001s7q9d2yh7xnl
+                    stage: success
+                    tilesetId: penny.trees
+                    account: penny
+                    errors: []
+                    created: 1785628800000
+                    completed: 1785629400000
+                    published_by_client: api
+                    filesize: 1048576
+                    cu: 1.25
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: The account does not exist or is not owned by the token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: '`stage` is not a known stage, `orderby` is not `asc` or `desc`, `limit` is not
+            a number, or `start` is not a valid cursor.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      x-mapbox-cli-command:
+      - tilesets
+      - list-account-jobs
   /v4/{tileset_id}.json:
     get:
       tags:

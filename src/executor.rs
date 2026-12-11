@@ -408,7 +408,7 @@ fn dispatch(
     {
         return output::emit(
             mode,
-            &empty_success_text(op, matches),
+            &empty_success_text(op, matches, status.as_u16()),
             serde_json::json!({
                 "ok": true,
                 "status": status.as_u16(),
@@ -776,7 +776,7 @@ fn encode_query_value(value: &str) -> String {
 ///
 /// The single place deciding what may be printed. Both renderings of the
 /// query — the URL line and the JSON object — go through this, so the
-/// rule can't drift between the two. `datasources upload` builds its dry
+/// rule can't drift between the two. `db datasources upload` builds its dry
 /// run's query objects with it too.
 pub(crate) fn shown_value<'a>(name: &str, value: &'a str) -> &'a str {
     if name == ACCESS_TOKEN {
@@ -1431,12 +1431,11 @@ fn no_place_resolved(op: &Operation, json: &serde_json::Value) -> Result<()> {
 
 /// What to say when a successful response carries no body.
 ///
-/// The HTTP method is all we have to go on: generated commands share one
-/// code path, so a 204 looks the same whether a style was deleted or a
-/// folder renamed. Naming the resource makes the line worth reading — the
+/// Generated commands share one code path, so a 204 looks the same whether
+/// a style was deleted or a folder renamed. Naming the resource makes the line worth reading — the
 /// last path parameter identifies it, while the earlier ones just scope it
 /// (`{username}`, then `{style_id}`, then `{icon_name}`).
-fn empty_success_text(op: &Operation, matches: &ArgMatches) -> String {
+fn empty_success_text(op: &Operation, matches: &ArgMatches, status: u16) -> String {
     let subject = op
         .path_params
         .iter()
@@ -1444,7 +1443,26 @@ fn empty_success_text(op: &Operation, matches: &ArgMatches) -> String {
         .next_back()
         .cloned();
 
+    // `DELETE …/{id}/recipe` deletes the recipe, not `{id}`, and a line
+    // naming only the id reads as the bigger delete. Only on a 204: an empty
+    // 200 from `sprites delete-batch` (`…/{style_id}/sprite`) removed some
+    // icons, not the sprite.
+    let subject = match (subject, trailing_literal(&op.path_template)) {
+        (Some(id), Some(part)) if op.method.eq_ignore_ascii_case("DELETE") && status == 204 => {
+            Some(format!("the {part} of {id}"))
+        }
+        (subject, _) => subject,
+    };
+
     empty_success_line(&op.method, subject.as_deref())
+}
+
+/// The one segment after a path's last placeholder: `recipe` in
+/// `/tilesets/v2/{account}.{id}/recipe`.
+fn trailing_literal(path: &str) -> Option<&str> {
+    let (_, rest) = path.rsplit_once('}')?;
+    let part = rest.strip_prefix('/')?;
+    (!part.is_empty() && !part.contains('/')).then_some(part)
 }
 
 /// The sentence itself, apart from where its two inputs came from.
@@ -1558,7 +1576,7 @@ fn path_segment_for<'a>(service: &str, param: &Parameter, value: &'a str) -> Res
 
 /// `op`'s URL with its path filled from `values`, by parameter name, rather
 /// than from a command's arguments: for a hand-written command that sends a
-/// spec's operation, such as `datasources upload`. Same escaping and same
+/// spec's operation, such as `db datasources upload`. Same escaping and same
 /// error for a missing value as [`dispatch`].
 pub(crate) fn operation_url(
     op: &Operation,
@@ -1814,7 +1832,7 @@ pub(crate) enum Waitable {
     Publish,
     /// `tilesets get-job`: the job it shows.
     Job,
-    /// `datasources upload-status`: the upload it shows.
+    /// `db datasources upload-status`: the upload it shows.
     Upload,
 }
 
@@ -1827,7 +1845,9 @@ impl Waitable {
                 "get-job" => Some(Waitable::Job),
                 _ => None,
             },
-            ("datasources", [name]) if name == "upload-status" => Some(Waitable::Upload),
+            ("db", [group, name]) if group == "datasources" && name == "upload-status" => {
+                Some(Waitable::Upload)
+            }
             _ => None,
         }
     }
@@ -1913,10 +1933,20 @@ impl Waiting<'_> {
         let args = remedy::path_arguments(op, &op.path_template, self.matches)
             .map(|words| words.join(" "));
         let account = remedy::account_flag(op, self.caller.username);
+        // The group this command is in, which the one it names is in too:
+        // `db datasources`.
+        let group = std::iter::once(op.service.as_str())
+            .chain(
+                op.command_path[..op.command_path.len() - 1]
+                    .iter()
+                    .map(String::as_str),
+            )
+            .collect::<Vec<_>>()
+            .join(" ");
         // `more` is positional, so it goes before the flags.
         let command = |name: &str, more: &str, wait: &str| {
             args.as_ref()
-                .map(|args| format!("mapbox {} {name} {args}{more}{account}{wait}", op.service))
+                .map(|args| format!("mapbox {group} {name} {args}{more}{account}{wait}"))
         };
         let id = |field: &str| first[field].as_str().unwrap_or_default().to_string();
         let (what, resume) = match kind {
@@ -2270,6 +2300,63 @@ mod tests {
             "Done ckstyle1."
         );
         assert_eq!(empty_success_line("PUT", None), "Done.");
+    }
+
+    /// The line a real command prints for an empty success.
+    fn empty_success_text_for(service: &str, args: &[&str], status: u16) -> String {
+        let svc = crate::spec::effective_services()
+            .expect("the bundled specs parse")
+            .into_iter()
+            .find(|svc| svc.name == service)
+            .expect("the service");
+        let root = crate::build_app(std::slice::from_ref(&svc))
+            .try_get_matches_from(["mapbox", service].iter().chain(args))
+            .expect("the arguments parse");
+        let (_, mut matches) = root.subcommand().expect("the service");
+        let mut path = vec![];
+        while let Some((name, sub)) = matches.subcommand() {
+            path.push(name.to_string());
+            matches = sub;
+        }
+        let op = svc
+            .operations
+            .iter()
+            .find(|op| op.command_path == path)
+            .expect("the operation");
+        super::empty_success_text(op, matches, status)
+    }
+
+    /// A delete of one part of a resource names the part, so it does not
+    /// read as the delete of the whole.
+    #[test]
+    fn deleting_part_of_a_resource_names_the_part() {
+        assert_eq!(
+            empty_success_text_for("tilesets", &["delete-recipe", "trees"], 204),
+            "Deleted the recipe of trees."
+        );
+        assert_eq!(
+            empty_success_text_for("styles", &["draft", "delete", "ckstyle1"], 204),
+            "Deleted the draft of ckstyle1."
+        );
+        assert_eq!(
+            empty_success_text_for("tilesets", &["delete", "trees"], 204),
+            "Deleted trees."
+        );
+    }
+
+    /// `sprites delete-batch` sends a `DELETE` to `…/{style_id}/sprite` with
+    /// the icons to remove in its body. An empty 200 from it must not say the
+    /// sprite went.
+    #[test]
+    fn an_empty_200_from_a_partial_delete_names_only_the_id() {
+        assert_eq!(
+            empty_success_text_for(
+                "sprites",
+                &["delete-batch", "ckstyle1", "--data", r#"["marker"]"#],
+                200
+            ),
+            "Deleted ckstyle1."
+        );
     }
 
     /// The session endpoints answer 200 with an empty body but change no
@@ -3616,12 +3703,16 @@ mod wait_tests {
         let root = crate::build_app(std::slice::from_ref(&svc))
             .try_get_matches_from(["mapbox", service].iter().chain(args))
             .expect("the arguments parse");
-        let (_, service_matches) = root.subcommand().expect("the service");
-        let (name, matches) = service_matches.subcommand().expect("the operation");
+        let (_, mut matches) = root.subcommand().expect("the service");
+        let mut path = vec![];
+        while let Some((name, sub)) = matches.subcommand() {
+            path.push(name.to_string());
+            matches = sub;
+        }
         let op = svc
             .operations
             .iter()
-            .find(|op| op.command_path == [name])
+            .find(|op| op.command_path == path)
             .expect("the operation");
         let caller = Caller {
             token: Some("tk.x"),
@@ -3945,8 +4036,14 @@ mod wait_tests {
             ]);
             let clock = FakeClock::new(0.0);
             let result = run(
-                "datasources",
-                &["upload-status", "earthquakes", "up1", "--wait"],
+                "db",
+                &[
+                    "datasources",
+                    "upload-status",
+                    "earthquakes",
+                    "up1",
+                    "--wait",
+                ],
                 &base_url,
                 &clock,
             );
@@ -3964,7 +4061,7 @@ mod wait_tests {
                     );
                     assert_eq!(
                         cli.next_actions,
-                        ["mapbox datasources upload-status earthquakes up1 --username user"]
+                        ["mapbox db datasources upload-status earthquakes up1 --username user"]
                     );
                 }
             }
@@ -3979,8 +4076,9 @@ mod wait_tests {
         ]);
         let clock = FakeClock::new(0.0);
         let err = run(
-            "datasources",
+            "db",
             &[
+                "datasources",
                 "upload-status",
                 "earthquakes",
                 "up1",
@@ -3995,7 +4093,7 @@ mod wait_tests {
         assert_eq!(cli.code, crate::wait::TIMED_OUT);
         assert_eq!(
             cli.next_actions,
-            ["mapbox datasources upload-status earthquakes up1 --username user --wait"]
+            ["mapbox db datasources upload-status earthquakes up1 --username user --wait"]
         );
     }
 }

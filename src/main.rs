@@ -282,7 +282,7 @@ fn takes_hyphen_leading_value(param: &spec::Parameter) -> bool {
     HYPHEN_LEADING_VALUE_PARAMS.contains(&param.name.as_str())
 }
 
-/// The flag for a spec's query parameter. Shared with `datasources upload`,
+/// The flag for a spec's query parameter. Shared with `db datasources upload`,
 /// whose flags are its upload-start operation's query parameters.
 fn param_flag(param: &spec::Parameter, in_header: bool) -> Arg {
     if param.is_boolean {
@@ -620,14 +620,7 @@ fn build_service_command(svc: &ServiceSpec) -> Command {
         cmd = cmd.long_about(with_docs_link(markdown::render(desc), &svc.name));
     }
 
-    let cmd = attach_operations(cmd, &svc.name, &exposed, 0);
-    // Hand-written and local, but it belongs with the commands whose uploads
-    // it checks.
-    if svc.name == validate_geojson::GROUP {
-        cmd.subcommand(validate_geojson::command())
-    } else {
-        cmd
-    }
+    attach_operations(cmd, &svc.name, &exposed, 0)
 }
 
 fn build_app(specs: &[ServiceSpec]) -> Command {
@@ -819,12 +812,18 @@ fn build_app(specs: &[ServiceSpec]) -> Command {
         .filter(|svc| svc.operations.iter().any(|op| op.is_exposed()))
     {
         let mut service = build_service_command(svc);
-        // Hand-written, but under the generated group, since it sends that
-        // spec's own upload steps.
+        // Hand-written, but under the generated group: `upload` sends that
+        // spec's own upload steps, and `validate-geojson`, local only, checks
+        // what it would send.
         if svc.name == datasources_upload::SERVICE {
-            if let Some(upload) = datasources_upload::command(svc) {
-                service = service.subcommand(upload);
-            }
+            let upload = datasources_upload::command(svc);
+            service = service.mut_subcommand(datasources_upload::GROUP, |group| {
+                let group = group.subcommand(validate_geojson::command());
+                match upload {
+                    Some(upload) => group.subcommand(upload),
+                    None => group,
+                }
+            });
         }
         app = app.subcommand(service);
     }
@@ -1478,8 +1477,13 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
     let api_command = matches
         .subcommand_name()
         .is_some_and(|name| specs.iter().any(|svc| svc.name == name))
-        // `datasources validate-geojson` is under an API group but is not an operation.
-        && validate_geojson_matches(matches).is_none();
+        // `db datasources validate-geojson` and `upload` are under an API group,
+        // but they are hand-written and the executor never sees them.
+        && validate_geojson_matches(matches).is_none()
+        && matches
+            .subcommand_matches(datasources_upload::SERVICE)
+            .and_then(upload_matches)
+            .is_none();
     if matches.get_one::<String>(output::FILTER_ARG).is_some() && !api_command {
         return Err(CliError::new(
             "usage",
@@ -1637,11 +1641,10 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
         // operation named `upload`. Token and username resolve the way they
         // do there.
         Some((datasources_upload::SERVICE, svc_matches))
-            if svc_matches.subcommand_name() == Some(datasources_upload::COMMAND) =>
+            if upload_matches(svc_matches).is_some() =>
         {
-            let (_, upload_matches) = svc_matches
-                .subcommand()
-                .expect("the subcommand was just matched by name");
+            let upload_matches =
+                upload_matches(svc_matches).expect("the subcommand was just matched by name");
             let svc = specs
                 .iter()
                 .find(|s| s.name == datasources_upload::SERVICE)
@@ -1874,11 +1877,19 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
     Ok(())
 }
 
-/// `datasources validate-geojson`'s own matches, when that is the command.
+/// `db datasources validate-geojson`'s own matches, when that is the command.
 fn validate_geojson_matches(matches: &ArgMatches) -> Option<&ArgMatches> {
     matches
+        .subcommand_matches(validate_geojson::SERVICE)?
         .subcommand_matches(validate_geojson::GROUP)?
         .subcommand_matches(validate_geojson::COMMAND)
+}
+
+/// `db datasources upload`'s own matches, given `db`'s, when that is the command.
+fn upload_matches(svc_matches: &ArgMatches) -> Option<&ArgMatches> {
+    svc_matches
+        .subcommand_matches(datasources_upload::GROUP)?
+        .subcommand_matches(datasources_upload::COMMAND)
 }
 
 /// How [`try_cli_token`] ended.
@@ -3274,14 +3285,51 @@ mod tests {
         }
     }
 
+    /// `datasources` was never released at the top level, so it has no
+    /// alias there: under `db` is the only place its commands parse.
+    #[test]
+    fn the_datasources_commands_are_under_db_only() {
+        let app = build_app(&bundled_specs());
+        let parse = |argv: &[&str]| {
+            app.clone()
+                .try_get_matches_from(std::iter::once("mapbox").chain(argv.iter().copied()))
+        };
+
+        let upload = parse(&["db", "datasources", "upload", "earthquakes", "q.geojson"])
+            .expect("`db datasources upload` parses");
+        let (_, db) = upload.subcommand().expect("a service");
+        assert!(upload_matches(db).is_some());
+
+        let validate = parse(&["db", "datasources", "validate-geojson", "q.geojson"])
+            .expect("`db datasources validate-geojson` parses");
+        assert!(validate_geojson_matches(&validate).is_some());
+
+        for old in [
+            &["datasources", "list"][..],
+            &["datasources", "upload", "earthquakes", "q.geojson"],
+            &["datasources", "validate-geojson", "q.geojson"],
+            &["db", "upload", "earthquakes", "q.geojson"],
+            &["db", "validate-geojson", "q.geojson"],
+        ] {
+            let err = parse(old).expect_err("the old spelling does not parse");
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::InvalidSubcommand,
+                "{old:?}"
+            );
+        }
+    }
+
     /// The removed command's error sends people to these.
     #[test]
     fn the_removed_commands_replacements_are_commands() {
         let app = build_app(&bundled_specs());
-        for name in deprecation::REMOVED_COMMAND_REPLACEMENTS {
+        for path in deprecation::REMOVED_COMMAND_REPLACEMENTS {
             assert!(
-                app.find_subcommand(name).is_some(),
-                "`mapbox {name}` is not a command"
+                path.split(' ')
+                    .try_fold(&app, |cmd, name| cmd.find_subcommand(name))
+                    .is_some(),
+                "`mapbox {path}` is not a command"
             );
         }
     }

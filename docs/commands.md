@@ -47,8 +47,9 @@ globals every API command takes are
 
 ## Contents
 
-Every command, as `group.command` — `styles.draft.get` is the one that
-nests, and is typed `mapbox styles draft get`.
+Every command, as `group.command`. Some nest: `styles.draft.get` is typed
+`mapbox styles draft get`, and `db.datasources.list` is typed
+`mapbox db datasources list`.
 
 **[Auth](#auth)** — [auth.login](#mapbox-auth-login) ·
 [auth.logout](#mapbox-auth-logout) · [auth.refresh](#mapbox-auth-refresh) ·
@@ -59,15 +60,17 @@ nests, and is typed `mapbox styles draft get`.
 [accounts.retrieve-token](#mapbox-accounts-retrieve-token) ·
 [accounts.list-scopes](#mapbox-accounts-list-scopes)
 
-**[Datasources](#datasources)** —
-[datasources.list](#mapbox-datasources-list) ·
-[datasources.get](#mapbox-datasources-get) ·
-[datasources.create](#mapbox-datasources-create) ·
-[datasources.get-version](#mapbox-datasources-get-version) ·
-[datasources.set-branch](#mapbox-datasources-set-branch) ·
-[datasources.delete-branch](#mapbox-datasources-delete-branch) ·
-[datasources.upload-status](#mapbox-datasources-upload-status) ·
-[datasources.validate-geojson](#mapbox-datasources-validate-geojson)
+**[DB](#db)** —
+[db.datasources.list](#mapbox-db-datasources-list) ·
+[db.datasources.get](#mapbox-db-datasources-get) ·
+[db.datasources.create](#mapbox-db-datasources-create) ·
+[db.datasources.update-properties](#mapbox-db-datasources-update-properties) ·
+[db.datasources.get-version](#mapbox-db-datasources-get-version) ·
+[db.datasources.set-branch](#mapbox-db-datasources-set-branch) ·
+[db.datasources.delete-branch](#mapbox-db-datasources-delete-branch) ·
+[db.datasources.upload-status](#mapbox-db-datasources-upload-status) ·
+[db.datasources.upload](#mapbox-db-datasources-upload) ·
+[db.datasources.validate-geojson](#mapbox-db-datasources-validate-geojson)
 
 **[Directions](#directions)** — [directions](#mapbox-directions)
 
@@ -124,10 +127,12 @@ nests, and is typed `mapbox styles draft get`.
 [tilesets.delete](#mapbox-tilesets-delete) ·
 [tilesets.get-recipe](#mapbox-tilesets-get-recipe) ·
 [tilesets.update-recipe](#mapbox-tilesets-update-recipe) ·
+[tilesets.delete-recipe](#mapbox-tilesets-delete-recipe) ·
 [tilesets.validate-recipe](#mapbox-tilesets-validate-recipe) ·
 [tilesets.quote-publish](#mapbox-tilesets-quote-publish) ·
 [tilesets.publish](#mapbox-tilesets-publish) ·
 [tilesets.list-jobs](#mapbox-tilesets-list-jobs) ·
+[tilesets.list-account-jobs](#mapbox-tilesets-list-account-jobs) ·
 [tilesets.get-job](#mapbox-tilesets-get-job) ·
 [tilesets.get-tilejson](#mapbox-tilesets-get-tilejson) ·
 [tilesets.get-tile](#mapbox-tilesets-get-tile) ·
@@ -506,7 +511,7 @@ hand-authored specs versioned in this repo's own `custom-openapi/`, see
 decided per operation, by an `x-mapbox-cli-command` extension the sync
 writes onto it, not by which file it was parsed from — so `sprites` is
 five operations out of the styles spec, and `tilesets` is Tilesets API
-v2's thirteen plus one each out of the raster-tiles, vector-tiles and
+v2's fifteen plus one each out of the raster-tiles, vector-tiles and
 tilequery specs. Names that
 used to be command groups — `maps`, `vectortiles`, `tilequery`,
 `static-images` and `static-tiles` — are gone because their last operation
@@ -515,7 +520,7 @@ moved to `tilesets` or `static`.
 | Command group | Operations |
 | --- | --- |
 | [`accounts`](#accounts) | **3** |
-| [`datasources`](#datasources) | **7** |
+| [`db`](#db) | **8** |
 | [`feedback`](#feedback) | **3** |
 | [`fonts`](#fonts) | **3** |
 | [`geocoder`](#geocoder) | **3** |
@@ -523,9 +528,9 @@ moved to `tilesets` or `static`.
 | [`sprites`](#sprites) | **5** |
 | [`static`](#static) | **2** |
 | [`styles`](#styles) | **9** |
-| [`tilesets`](#tilesets) | **16** |
+| [`tilesets`](#tilesets) | **18** |
 
-The [Contents](#contents) list above names every one of the 61.
+The [Contents](#contents) list above names every one of the 64.
 
 **Everything else the Mapbox specs describe is not here at all.** Not
 hidden, not shipped as a command that refuses: absent from the spec content
@@ -559,10 +564,10 @@ telling apart:
   granted, but reaches a product surface nothing here can exercise — no
   reachable account has a model to fetch; the raster-tiles spec's
   `get-legacy-grid` and `get-legacy-tile` are the retired v1–v3 API, which
-  cannot succeed with any token this CLI can hold; `datasources`' three
+  cannot succeed with any token this CLI can hold; `db datasources`' three
   upload steps (start, send a part, commit) only work in order, with the
   upload id carried between them, so none is a command of its own;
-  `datasources upload` sends the start step with the whole file, which
+  `db datasources upload` sends the start step with the whole file, which
   needs neither of the others. `WITHHELD_OPERATIONS` in
   `src/spec.rs` keeps the reasons next to the names.
 - **Curated out of the spec itself.** `search`'s `suggest` and
@@ -810,8 +815,8 @@ Each can wait for that work to end, and each has its own default:
 | `tilesets quote-publish` | waits | the quote is no longer `planning` |
 | `tilesets publish` | doesn't wait | the job it started has `completed` set |
 | `tilesets get-job` | doesn't wait | the job has `completed` set |
-| `datasources upload` | waits | the upload is `completed`, `failed` or `retry` |
-| `datasources upload-status` | doesn't wait | the upload is `completed`, `failed` or `retry` |
+| `db datasources upload` | waits | the upload is `completed`, `failed` or `retry` |
+| `db datasources upload-status` | doesn't wait | the upload is `completed`, `failed` or `retry` |
 
 `--wait` waits, `--no-wait` doesn't, and `--wait-timeout <duration>` sets
 how long to wait and implies `--wait`. A duration is seconds, like
@@ -1030,30 +1035,33 @@ What this lists is what the account is *allowed* to hold, which is not the
 same as what the current token holds — `retrieve-token` answers that.
 
 ---
-## Datasources
+## DB
 
-The data tilesets are built from, on the
-[Interlaken API](https://docs.mapbox.com/api/maps/interlaken/). Each upload
+Commands for the
+[Interlaken API](https://docs.mapbox.com/api/maps/interlaken/), under
+`/db/v1/`. Today that is `datasources`, the data tilesets are built from,
+typed `mapbox db datasources <command>`. Each upload
 to a datasource makes a numbered version, and named branches point at
 versions. A new datasource has no versions and no branches; an upload
-writes to `main` unless it names another branch. Seven operations, and
+writes to `main` unless it names another branch. Eight operations, and
 `upload`, which sends the start step that is withheld as a command of its
 own, see [above](#api-command-groups). `validate-geojson` is not an
 operation: it checks a file before an upload, locally.
 
 `list` needs `datasources:list`; `get`, `get-version` and `upload-status`
-need `datasources:read`; `create`, `set-branch` and `delete-branch` need
-`datasources:write`; `upload` needs `datasources:read` and
+need `datasources:read`; `create`, `update-properties`, `set-branch` and
+`delete-branch` need `datasources:write`; `upload` needs `datasources:read` and
 `datasources:write`. `mapbox auth login` asks for all three, so anyone who
 logged in before it did needs to run it again: the scope set is fixed when
 the login client registers.
 
-The captures below were run live on 2026-12-08, with the account and ids
-replaced: `list`, `get` and `get-version` with a token from
-`mapbox auth login`, the others with a secret token that has
-`datasources:write`.
+Unless a section says otherwise, the captures below were run live on
+2026-12-08, with the account and ids replaced: `list`, `get` and
+`get-version` with a token from `mapbox auth login`, the others with a secret token that has
+`datasources:write`. They predate the move under `db`: the command names
+the CLI prints in them were updated by hand, not re-captured.
 
-### `mapbox datasources list`
+### `mapbox db datasources list`
 
 The datasources an account owns, one page at a time (see
 [One page at a time](#one-page-at-a-time)).
@@ -1068,8 +1076,8 @@ The datasources an account owns, one page at a time (see
 #### Examples
 
 ```sh
-mapbox datasources list --username user
-mapbox datasources list --username user --limit 1
+mapbox db datasources list --username user
+mapbox db datasources list --username user --limit 1
 ```
 
 #### Outputs
@@ -1085,7 +1093,7 @@ my-source
 
 Tips:
   `-o json` for the response as the API sent it.
-  To see one row: mapbox datasources get <id>
+  To see one row: mapbox db datasources get <id>
 ```
 
 </td><td>
@@ -1105,11 +1113,11 @@ earthquakes  user
 
 Tips:
   `-o json` for the response as the API sent it.
-  To see one row: mapbox datasources get <id>
+  To see one row: mapbox db datasources get <id>
   More results: add `--limit 1 --start OikKAfqAcMKAdvqAdEBlgGklARIidBE9Uhd00000` for the next page.
 ```
 
-### `mapbox datasources get`
+### `mapbox db datasources get`
 
 A datasource, with the version each of its branches points at.
 
@@ -1120,7 +1128,7 @@ A datasource, with the version each of its branches points at.
 #### Examples
 
 ```sh
-mapbox datasources get earthquakes --username user
+mapbox db datasources get earthquakes --username user
 ```
 
 #### Outputs
@@ -1172,7 +1180,7 @@ owner            user
 Tip: `-o json` for the response as the API sent it.
 ```
 
-### `mapbox datasources create`
+### `mapbox db datasources create`
 
 Create an empty datasource. Requires `datasources:write`. Creating one at an
 id that is already taken fails with 409.
@@ -1194,8 +1202,8 @@ id that is already taken fails with 409.
 #### Examples
 
 ```sh
-mapbox datasources create volcanoes --username user
-mapbox datasources create volcanoes --username user \
+mapbox db datasources create volcanoes --username user
+mapbox db datasources create volcanoes --username user \
   --data '{"display_name": "Volcanoes", "fields": [{"name": "elevation", "type": "double"}]}'
 ```
 
@@ -1207,7 +1215,57 @@ The second example with `-o json`; `-o text` renders it as a field list:
 {"display_name":"Volcanoes","id":"volcanoes","owner":"user"}
 ```
 
-### `mapbox datasources get-version`
+### `mapbox db datasources update-properties`
+
+Set or clear a datasource's display name. It applies to the datasource as a
+whole, not to a version, and changes no data. Requires `datasources:write`.
+
+#### Parameters
+
+`<id>` is the datasource's id.
+
+`--data` is required: `{"display_name": "<name>"}` to set the name, 1 to 255
+characters, or `{"display_name": null}` to clear it. Any other field is
+rejected with 400.
+
+`--dry-run` prints the request without sending it.
+
+#### Examples
+
+```sh
+mapbox db datasources update-properties earthquakes --username user \
+  --data '{"display_name": "Global earthquakes"}'
+mapbox db datasources update-properties earthquakes --username user \
+  --data '{"display_name": null}'
+```
+
+#### Outputs
+
+The first example. Not captured live: the response is the API's documented
+example.
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+display_name  Global earthquakes
+id            earthquakes
+owner         user
+
+Tip: `-o json` for the response as the API sent it.
+```
+
+</td><td>
+
+```json
+{"display_name":"Global earthquakes","id":"earthquakes","owner":"user"}
+```
+
+</td></tr>
+</table>
+
+### `mapbox db datasources get-version`
 
 One version of a datasource: its size, bounding box, geometry types, and
 each field's type and value statistics.
@@ -1220,7 +1278,7 @@ each field's type and value statistics.
 #### Examples
 
 ```sh
-mapbox datasources get-version earthquakes 5321189478896780330 --username user
+mapbox db datasources get-version earthquakes 5321189478896780330 --username user
 ```
 
 #### Outputs
@@ -1232,7 +1290,7 @@ the five fields, and that field's `values` to two of 100:
 {"bbox":[-179.94760131835938,-60.09590148925781,179.97779846191406,79.56510162353516],"created_at":"2026-10-27T09:03:07Z","detail_strategy":{"default":{"maxzoom":255,"minzoom":0},"rules":[]},"display_name":"earthquakes","feature_count":6107,"fields":[{"filterable":true,"max":8.1,"min":0.95,"name":"mag","null_count":0,"type":"double","values":[{"count":263,"value":1.1},{"count":245,"value":1.4}],"values_truncated":true}],"geometry_types":{"Point":6107},"id":"earthquakes","memo":"Uploaded 6107 features","owner":"user","parent_version":null,"total_size":1612404,"user_metadata":{},"version":"5321189478896780330"}
 ```
 
-### `mapbox datasources set-branch`
+### `mapbox db datasources set-branch`
 
 Point a branch at a version, creating the branch if it doesn't exist.
 Requires `datasources:write`.
@@ -1249,7 +1307,7 @@ letters, digits, hyphens or underscores, with at least one non-digit.
 #### Examples
 
 ```sh
-mapbox datasources set-branch earthquakes staging --username user \
+mapbox db datasources set-branch earthquakes staging --username user \
   --data '{"version": "5321189478896780330"}'
 ```
 
@@ -1280,7 +1338,7 @@ Tip: `-o json` for the response as the API sent it.
 Running it again with the same version changes nothing and answers the
 same.
 
-### `mapbox datasources delete-branch`
+### `mapbox db datasources delete-branch`
 
 Delete a branch. Requires `datasources:write`. Asks for confirmation at a
 terminal, like every `DELETE`; `--yes` skips it.
@@ -1295,7 +1353,7 @@ can't be deleted: the API answers 409 and leaves it in place.
 #### Examples
 
 ```sh
-mapbox datasources delete-branch earthquakes staging --username user
+mapbox db datasources delete-branch earthquakes staging --username user
 ```
 
 #### Outputs
@@ -1313,13 +1371,13 @@ Deleted staging.
 </td><td>
 
 ```json
-{"command":"datasources delete-branch","ok":true,"status":204}
+{"command":"db datasources delete-branch","ok":true,"status":204}
 ```
 
 </td></tr>
 </table>
 
-### `mapbox datasources upload-status`
+### `mapbox db datasources upload-status`
 
 The state of one upload to a datasource. An upload is asynchronous: its
 `status` moves on after the upload request has returned, and `version` is
@@ -1339,8 +1397,8 @@ that ends as `failed` or `retry` exits with `upload_failed`. See
 #### Examples
 
 ```sh
-mapbox datasources upload-status volcanoes 3fa85f64-5717-4562-b3fc-2c963f66afa6 --username user
-mapbox datasources upload-status volcanoes 3fa85f64-5717-4562-b3fc-2c963f66afa6 --username user --wait
+mapbox db datasources upload-status volcanoes 3fa85f64-5717-4562-b3fc-2c963f66afa6 --username user
+mapbox db datasources upload-status volcanoes 3fa85f64-5717-4562-b3fc-2c963f66afa6 --username user --wait
 ```
 
 #### Outputs
@@ -1381,7 +1439,7 @@ Tip: `-o json` for the response as the API sent it.
 Read straight after the upload started, `status` was `committed`,
 `ingested_chunks` was 0, and there was no `version`.
 
-### `mapbox datasources upload`
+### `mapbox db datasources upload`
 
 Upload a file to a datasource, creating the datasource first if it doesn't
 exist. Requires `datasources:read` and `datasources:write`.
@@ -1460,8 +1518,8 @@ sent.
 #### Examples
 
 ```sh
-mapbox datasources upload earthquakes earthquakes.geojson --username user
-mapbox datasources upload earthquakes earthquakes.geojson.gz --username user \
+mapbox db datasources upload earthquakes earthquakes.geojson --username user
+mapbox db datasources upload earthquakes earthquakes.geojson.gz --username user \
   --operation overwrite --branch staging
 ```
 
@@ -1494,7 +1552,7 @@ With `--no-wait`:
 {"upload_id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","owner":"user","id":"earthquakes","upload_type":"singlepart","operation":"append","branch":"main","status":"committed"}
 ```
 
-### `mapbox datasources validate-geojson`
+### `mapbox db datasources validate-geojson`
 
 Check GeoJSON before uploading it, and stop at the first invalid feature.
 It runs locally: no token, no request.
@@ -1521,7 +1579,7 @@ file too; its `--stream` form does not:
 
 ```sh
 jq -cn --stream 'fromstream(2|truncate_stream(inputs | select(.[0][0] == "features")))' big.geojson \
-  | mapbox datasources validate-geojson
+  | mapbox db datasources validate-geojson
 ```
 
 If the first line is not JSON on its own, the whole input is read as one
@@ -1571,9 +1629,9 @@ pass `-`, to read stdin.
 #### Examples
 
 ```sh
-mapbox datasources validate-geojson earthquakes.geojson
-mapbox datasources validate-geojson earthquakes.geojson.gz
-jq -c '.features[]' earthquakes.geojson | mapbox datasources validate-geojson
+mapbox db datasources validate-geojson earthquakes.geojson
+mapbox db datasources validate-geojson earthquakes.geojson.gz
+jq -c '.features[]' earthquakes.geojson | mapbox db datasources validate-geojson
 ```
 
 #### Outputs
@@ -3944,12 +4002,15 @@ mapbox styles draft delete ckstyle00000000000000004d --username user
 
 #### Outputs
 
+The text line was updated by hand when it started naming the draft; the
+rest is the live capture.
+
 <table>
 <tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
 <tr><td>
 
 ```
-Deleted ckstyle00000000000000004d.
+Deleted the draft of ckstyle00000000000000004d.
 ```
 
 </td><td>
@@ -3966,16 +4027,16 @@ published style with `"draft": false`. Confirmed on a style whose draft URL
 had never been fetched, so no cached copy could stand in for the answer.
 
 ⚠️ It also answers 204 for a style id that does not exist — verified against
-`zzznosuchstylexyz000000000`, which says `Deleted zzznosuchstylexyz000000000.`
-and exits 0, while `styles delete` on the same id returns 404. **The
-confirmation is not evidence the style existed**, and there is no prompt
-beforehand.
+`zzznosuchstylexyz000000000`, which confirms the delete and exits 0, while
+`styles delete` on the same id returns 404. **The confirmation is not
+evidence the style existed**: the prompt at a terminal, and the line after
+it, look the same whether or not it exists.
 
 ---
 
 ## Tilesets
 
-Tilesets on Tilesets API v2, plus tiles by tileset id. Thirteen operations
+Tilesets on Tilesets API v2, plus tiles by tileset id. Fifteen operations
 come from Tilesets API v2: create a tileset, edit its recipe, publish it and
 follow the job. The other three fetch tiles: raster from the Raster Tiles
 API, vector from the Vector Tiles API, and `query` from the Tilequery API.
@@ -3997,9 +4058,9 @@ Publishing takes two steps. `quote-publish` prices the publish and returns
 a quote id, and `publish --quote <id>` publishes only if that quote still
 describes the publish.
 
-Every command below was run live on 2026-12-08 with a token from
-`mapbox auth login`, and the captures are that run, with the account
-replaced. The write commands ran on a throwaway tileset, `trees`, which was
+Unless a section says otherwise, every command below was run live on
+2026-12-08 with a token from `mapbox auth login`, and the captures are
+that run, with the account replaced. The write commands ran on a throwaway tileset, `trees`, which was
 deleted afterwards. Responses the run did not produce, such as a publish
 with nothing new to tile, are the API's documented examples and say so.
 
@@ -4343,6 +4404,49 @@ Live:
 </td></tr>
 </table>
 
+### `mapbox tilesets delete-recipe`
+
+Delete the working recipe, the `preview` tag and every preview version. The
+published `latest` tag and its versions stay, so published tiles keep
+serving. `publish` fails with 422 until a new recipe is set with
+[`update-recipe`](#mapbox-tilesets-update-recipe). Deleting the recipe of a
+tileset that has none succeeds. Asks for confirmation at a terminal, like
+every `DELETE`; `--yes` skips it.
+
+#### Parameters
+
+`<id>` is the tileset id within the account.
+
+`--dry-run` prints the request without sending it and without asking.
+
+#### Examples
+
+```sh
+mapbox tilesets delete-recipe trees --username user
+```
+
+#### Outputs
+
+The API answers `204` with no body. Not captured live: this is what the CLI
+prints for that `204`.
+
+<table>
+<tr><th width="50%">Terminal — <code>-o text</code></th><th width="50%">Agent — <code>-o json</code></th></tr>
+<tr><td>
+
+```
+Deleted the recipe of trees.
+```
+
+</td><td>
+
+```json
+{"command":"tilesets delete-recipe","ok":true,"status":204}
+```
+
+</td></tr>
+</table>
+
 ### `mapbox tilesets validate-recipe`
 
 Check a recipe without storing it. Requires `tilesets:write`, but no
@@ -4572,6 +4676,56 @@ Docs: https://docs.mapbox.com/api/maps/
 
 </td></tr>
 </table>
+
+### `mapbox tilesets list-account-jobs`
+
+The publish jobs of every Tilesets API v2 tileset in the account, newest
+first, one page at a time (see [One page at a time](#one-page-at-a-time)).
+Jobs of tilesets/v1 tilesets are not listed. Unlike `list-jobs`, nothing
+matching is an empty list, not a 404.
+
+#### Parameters
+
+| Parameter | Effect |
+| --- | --- |
+| `--stage <stage>` | Only jobs in this stage: `preprocess`, `queued`, `processing`, `superseded`, `failed`, `success` or `complete`. |
+| `--limit <n>` | How many to return on this page, 1 to 500. |
+| `--start <cursor>` | The cursor the previous page's `More results` tip names. |
+
+#### Examples
+
+```sh
+mapbox tilesets list-account-jobs --username user --limit 2
+mapbox tilesets list-account-jobs --username user --stage failed
+```
+
+#### Outputs
+
+Live on 2026-12-11, with the account replaced and the cursor cut:
+
+```
+ID                         COMPLETED      CREATED        TILESETID
+uqvbr3q5yn13x1zp0bznsh1mp  1796992836250  1796992781715  user.cli-desc-1796992545
+d4yny1dwmq7xvtoq20h4wwii3  1796992265585  1796992258852  user.cli-playground-1796991923
+
+Tips:
+  To see one row: add `--id uqvbr3q5yn13x1zp0bznsh1mp`
+  More results: add `--limit 2 --start eyJhY2NvdW50Ijoi…` for the next page.
+```
+
+`-o json` prints each job whole:
+
+```json
+[{"account":"user","completed":1796992836250,"created":1796992781715,"cu":0.34,"errors":[],"filesize":112,"id":"uqvbr3q5yn13x1zp0bznsh1mp","published_by_client":"studio","stage":"success","tilesetId":"user.cli-desc-1796992545"},{"account":"user","completed":1796992265585,"created":1796992258852,"cu":0.34,"errors":[],"filesize":112,"id":"d4yny1dwmq7xvtoq20h4wwii3","published_by_client":"studio","stage":"success","tilesetId":"user.cli-playground-1796991923"}]
+```
+
+The second example, live, with no failed jobs:
+
+```
+(none)
+
+Tip: `-o json` for the response as the API sent it.
+```
 
 ### `mapbox tilesets get-job`
 
@@ -6964,12 +7118,12 @@ faults and are not:
 | `missing_path_parameters` | A `{username}`/`{owner}`/`{account}` placeholder went unresolved. |
 | `invalid_path_parameter` | A path parameter was `.` or `..`, which would move the request to a different endpoint. Other URL syntax in a path parameter (`/`, `?`, `#`, `\`) is percent-encoded rather than refused, so it names a segment instead of changing the URL's shape. |
 | `invalid_data` | `--data` was not valid JSON, or a `@<path>`/`@-` body was empty. |
-| `invalid_file` | Input could not be read: a file named by `--file` or by `--data @<path>`, the file given to `datasources upload`, which is also refused when it is empty, or the file or stdin `datasources validate-geojson` checks, including a path there that is not a regular file. Also a `@<path>` that is not valid UTF-8, which a JSON body has to be. |
-| `invalid_geojson` | `datasources validate-geojson` found an invalid feature, or input it cannot read as GeoJSON. For an invalid feature, the message names its index, counted from 0. |
-| `file_too_large` | The file given to `datasources upload` is over the size it can upload, now 300 MiB. Nothing was sent. |
-| `file_changed` | The file given to `datasources upload` changed size while it was sent. If it shrank before all of it was sent, the request ended early and nothing was ingested. Otherwise the upload was committed with the bytes there were at the start, and `next_actions` names its `upload-status`. |
-| `upload_failed` | An upload ended as `failed` or `retry`: `datasources upload` committed it and the API said so, or a wait on `datasources upload-status` saw it. The message carries the API's reason. |
-| `unexpected_response` | `datasources upload` got a 2xx answer it can't use. A body that isn't JSON or has no upload id means the upload was committed anyway, so check the datasource's branches with `get` rather than running the command again. An upload of another type than `singlepart` means nothing was ingested. Also a wait's status check answered with something that isn't JSON. |
+| `invalid_file` | Input could not be read: a file named by `--file` or by `--data @<path>`, the file given to `db datasources upload`, which is also refused when it is empty, or the file or stdin `db datasources validate-geojson` checks, including a path there that is not a regular file. Also a `@<path>` that is not valid UTF-8, which a JSON body has to be. |
+| `invalid_geojson` | `db datasources validate-geojson` found an invalid feature, or input it cannot read as GeoJSON. For an invalid feature, the message names its index, counted from 0. |
+| `file_too_large` | The file given to `db datasources upload` is over the size it can upload, now 300 MiB. Nothing was sent. |
+| `file_changed` | The file given to `db datasources upload` changed size while it was sent. If it shrank before all of it was sent, the request ended early and nothing was ingested. Otherwise the upload was committed with the bytes there were at the start, and `next_actions` names its `upload-status`. |
+| `upload_failed` | An upload ended as `failed` or `retry`: `db datasources upload` committed it and the API said so, or a wait on `db datasources upload-status` saw it. The message carries the API's reason. |
+| `unexpected_response` | `db datasources upload` got a 2xx answer it can't use. A body that isn't JSON or has no upload id means the upload was committed anyway, so check the datasource's branches with `get` rather than running the command again. An upload of another type than `singlepart` means nothing was ingested. Also a wait's status check answered with something that isn't JSON. |
 | `wait_timeout` | A wait ran out of time, set by `--wait-timeout` or 30m. The work carries on at the server; `next_actions` names the command that checks on it and waits again. See [Waiting on the server](#waiting-on-the-server). |
 | `job_failed` | `tilesets publish --wait` or `tilesets get-job --wait` saw the job end as `failed` or `superseded`. The message carries the job's errors. |
 | `binary_response` | The response was bytes and stdout is a terminal. Redirect it to a file. |

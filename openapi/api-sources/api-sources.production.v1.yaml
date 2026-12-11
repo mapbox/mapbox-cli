@@ -142,6 +142,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
       x-mapbox-cli-command:
+      - db
       - datasources
       - list
   /db/v1/datasources/{owner}/{id}:
@@ -203,6 +204,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
       x-mapbox-cli-command:
+      - db
       - datasources
       - get
     post:
@@ -309,6 +311,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - create
   /db/v1/datasources/{owner}/{id}/versions/{version}:
@@ -423,8 +426,94 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
       x-mapbox-cli-command:
+      - db
       - datasources
       - get-version
+  /db/v1/datasources/{owner}/{id}/properties:
+    put:
+      operationId: updateDatasourceProperties
+      x-mapbox-docs-examples:
+      - example-id: rename-datasource
+        title: Rename a datasource
+        request:
+          owner: my-account
+          id: earthquakes
+          access_token: YOUR_MAPBOX_ACCESS_TOKEN
+      summary: Update datasource properties (rename)
+      description: |
+        Updates global, unversioned datasource properties, decoupled from any
+        data write. This is distinct from the versioned `metadata` a caller
+        can attach on `POST .../uploads/{uploadId}/commit` — that metadata is
+        recorded per version, while properties set here apply to the
+        datasource as a whole and are not tied to any version.
+
+        Today the only supported property is `display_name`: set it to a
+        string to rename the datasource, or to `null` to clear it.
+
+        Requires the `datasources:write` scope.
+      tags:
+      - Datasources
+      security:
+      - MapboxAccessToken: []
+      parameters:
+      - $ref: '#/components/parameters/Owner'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/AccessToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTablePropertiesBody'
+            examples:
+              rename-datasource:
+                summary: Rename a datasource
+                value:
+                  display_name: Global earthquakes
+              rename:
+                summary: Rename the datasource
+                value:
+                  display_name: Example dataset renamed
+              clear:
+                summary: Clear the display name
+                value:
+                  display_name: null
+      responses:
+        '200':
+          description: Datasource properties updated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateTablePropertiesResponse'
+              examples:
+                rename-datasource:
+                  value:
+                    id: earthquakes
+                    owner: my-account
+                    display_name: Global earthquakes
+        '400':
+          description: |
+            Request body validation failed. Possible causes:
+            - `display_name` is empty or exceeds 255 characters.
+            - `display_name` is missing, or the body contains an unsupported key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+      x-mapbox-cli-command:
+      - db
+      - datasources
+      - update-properties
   /db/v1/datasources/{owner}/{id}/branches/{branch}:
     put:
       operationId: setDatasourceBranch
@@ -511,6 +600,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - set-branch
     delete:
@@ -569,6 +659,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - delete-branch
   /db/v1/datasources/{owner}/{id}/uploads:
@@ -724,6 +815,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - upload-init
   /db/v1/datasources/{owner}/{id}/uploads/{uploadId}:
@@ -813,6 +905,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - upload-part
     get:
@@ -873,6 +966,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - upload-status
   /db/v1/datasources/{owner}/{id}/uploads/{uploadId}/commit:
@@ -1002,6 +1096,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
       x-mapbox-cli-command:
+      - db
       - datasources
       - upload-commit
 components:
@@ -1150,6 +1245,25 @@ components:
             cannot be changed afterward. A well-formed value can still be
             rejected if it references a property that doesn't exist on this
             datasource.
+    UpdateTablePropertiesBody:
+      type: object
+      required:
+      - display_name
+      additionalProperties: false
+      description: |
+        Global, unversioned datasource properties to update. Currently only
+        `display_name` is supported.
+      properties:
+        display_name:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          maxLength: 255
+          description: |
+            New user-visible datasource name, in any script. Control
+            characters and bidirectional controls are replaced with
+            underscores. Pass `null` to clear the display name.
     SetBranchBody:
       type: object
       required:
@@ -1477,6 +1591,26 @@ components:
           type: string
           description: The datasource's display name, if one was set at creation.
           example: Example dataset
+    UpdateTablePropertiesResponse:
+      type: object
+      required:
+      - id
+      - owner
+      - display_name
+      properties:
+        id:
+          type: string
+          description: Name of the updated datasource.
+          example: earthquakes
+        owner:
+          type: string
+          description: Owning account identifier.
+          example: my-account
+        display_name:
+          type:
+          - string
+          - 'null'
+          description: The datasource's display name after the update.
     BranchResponse:
       type: object
       required:

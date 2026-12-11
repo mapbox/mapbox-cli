@@ -1,5 +1,5 @@
 //! End-to-end tests for what is left of `mapbox tilesets-cli`: an old
-//! command line fails, points to `mapbox tilesets` and `mapbox datasources`,
+//! command line fails, points to `mapbox tilesets` and `mapbox db datasources`,
 //! and runs nothing.
 //!
 //! The unit tests in `src/deprecation.rs` cover which clap errors get this
@@ -42,7 +42,7 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-const FIX: &str = "Use `mapbox tilesets` or `mapbox datasources`.";
+const FIX: &str = "Use `mapbox tilesets` or `mapbox db datasources`.";
 
 #[test]
 fn an_old_command_line_points_to_the_native_commands_and_fails() {
@@ -83,7 +83,7 @@ fn the_json_error_carries_both_help_commands_as_next_actions() {
     assert_eq!(error["code"], "usage");
     assert_eq!(
         error["next_actions"],
-        serde_json::json!(["mapbox tilesets --help", "mapbox datasources --help"])
+        serde_json::json!(["mapbox tilesets --help", "mapbox db datasources --help"])
     );
 }
 

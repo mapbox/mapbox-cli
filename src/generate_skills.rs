@@ -412,8 +412,8 @@ fn render(app: &Command, schema: &Schema, header: &Header) -> Vec<GeneratedFile>
 /// header, then the shared prose.
 fn render_skill_md(body: &str, header: &Header) -> String {
     let description = "Use the mapbox CLI to call Mapbox APIs — styles, tiles, static images, \
-                       geocoding, tilesets, fonts and access tokens — and to authenticate, \
-                       preview requests and read its output.";
+                       geocoding, tilesets, datasources, fonts and access tokens — and to \
+                       authenticate, preview requests and read its output.";
     format!(
         "---\nname: {SKILL_NAME}\ndescription: \"{description}\"\n---\n\n{}\n\n{body}",
         header.comment()
@@ -461,7 +461,7 @@ fn render_body(
         "## When to use this\n\n\
          Reach for `mapbox` whenever a task involves a Mapbox API: reading or writing \
          styles, fetching tiles or static images, geocoding, querying tilesets, \
-         listing or inspecting access tokens. It is one binary, it needs no SDK, and \
+         uploading data to datasources, listing or inspecting access tokens. It is one binary, it needs no SDK, and \
          every command answers on stdout in a shape a program can read.\n\n\
          Do not hand-write a `curl` against `api.mapbox.com` when a command exists — \
          the command already knows the URL, the required parameters, the token and the \
@@ -1693,6 +1693,27 @@ mod tests {
             "{frontmatter}"
         );
         assert!(frontmatter.contains("description:"), "{frontmatter}");
+    }
+
+    /// An agent loads the skill on its description alone, so a datasource task
+    /// only reaches it if the description names datasources.
+    #[test]
+    fn the_skill_says_it_covers_datasources() {
+        let (_, _, files) = generated();
+        let skill = files
+            .iter()
+            .find(|file| file.path == Path::new("SKILL.md"))
+            .expect("SKILL.md is generated");
+        let description = skill
+            .contents
+            .lines()
+            .find(|line| line.starts_with("description:"))
+            .expect("a description");
+        assert!(description.contains("datasources"), "{description}");
+        assert!(
+            skill.contents.contains("uploading data to datasources"),
+            "the When to use this paragraph leaves datasources out"
+        );
     }
 
     /// Two documents that are supposed to say the same thing, and are written

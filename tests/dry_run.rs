@@ -203,7 +203,7 @@ fn the_plan_shows_the_body_that_would_be_sent() {
     assert_eq!(body["json"]["version"], 8);
 }
 
-/// `datasources create` has no flag per body field: `fields`, `display_name`
+/// `db datasources create` has no flag per body field: `fields`, `display_name`
 /// and `detail_strategy` all go through `--data`, and arrive as given.
 #[test]
 fn datasources_create_sends_its_body_fields_through_data() {
@@ -217,6 +217,7 @@ fn datasources_create_sends_its_body_fields_through_data() {
             "zz-clitest",
             "--token",
             "sk.a-test-token",
+            "db",
             "datasources",
             "create",
             "zz-clitest-datasource",
@@ -255,6 +256,7 @@ fn datasources_set_branch_puts_the_version_on_the_branch() {
             "zz-clitest",
             "--token",
             "sk.a-test-token",
+            "db",
             "datasources",
             "set-branch",
             "zz-clitest-datasource",
@@ -290,6 +292,7 @@ fn datasources_delete_branch_describes_the_delete() {
             "zz-clitest",
             "--token",
             "sk.a-test-token",
+            "db",
             "datasources",
             "delete-branch",
             "zz-clitest-datasource",
@@ -308,7 +311,72 @@ fn datasources_delete_branch_describes_the_delete() {
     );
 }
 
-/// `datasources upload` plans every request it may send, and its query
+/// `null` clears the display name, so it has to reach the body as `null`
+/// rather than be dropped as a missing value.
+#[test]
+fn datasources_update_properties_sends_a_null_display_name() {
+    let config = config_dir("datasources-update-properties");
+    let out = run(
+        &config,
+        &[
+            "-o",
+            "json",
+            "--username",
+            "zz-clitest",
+            "--token",
+            "sk.a-test-token",
+            "db",
+            "datasources",
+            "update-properties",
+            "zz-clitest-datasource",
+            "--data",
+            r#"{"display_name":null}"#,
+            "--dry-run",
+        ],
+    );
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let plan = json(&stdout(&out));
+    assert_eq!(plan["method"], "PUT");
+    assert_eq!(
+        plan["url"],
+        "https://api.mapbox.com/db/v1/datasources/zz-clitest/zz-clitest-datasource/properties"
+    );
+    assert_eq!(
+        plan["body"]["json"],
+        serde_json::json!({"display_name": null})
+    );
+}
+
+#[test]
+fn tilesets_delete_recipe_describes_the_delete() {
+    let config = config_dir("tilesets-delete-recipe");
+    let out = run(
+        &config,
+        &[
+            "-o",
+            "json",
+            "--username",
+            "zz-clitest",
+            "--token",
+            "sk.a-test-token",
+            "tilesets",
+            "delete-recipe",
+            "zz-clitest-tileset",
+            "--dry-run",
+        ],
+    );
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let plan = json(&stdout(&out));
+    assert_eq!(plan["method"], "DELETE");
+    assert_eq!(
+        plan["url"],
+        "https://api.mapbox.com/tilesets/v2/zz-clitest.zz-clitest-tileset/recipe"
+    );
+}
+
+/// `db datasources upload` plans every request it may send, and its query
 /// objects are built by hand rather than by the executor, so the token's
 /// redaction is checked here in both output modes.
 #[test]
@@ -324,6 +392,7 @@ fn datasources_upload_plans_every_request_without_the_token() {
             "zz-clitest".to_string(),
             "--token".to_string(),
             "sk.a-test-token".to_string(),
+            "db".to_string(),
             "datasources".to_string(),
             "upload".to_string(),
             "zz-clitest-datasource".to_string(),

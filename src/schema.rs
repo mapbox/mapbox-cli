@@ -431,27 +431,24 @@ fn commands(app: &Command, specs: &[ServiceSpec], path: &[String]) -> Vec<Comman
                 out.push(api_command(app, svc, op));
             }
         }
-        // Hand-written, in an API group rather than a group of its own.
-        if svc.name == crate::validate_geojson::GROUP
-            && (wanted_path.is_empty() || wanted_path == [crate::validate_geojson::COMMAND])
-        {
-            out.extend(builtin_command_in(
-                app,
-                &svc.name,
+        // Hand-written, in a generated group rather than a group of their own,
+        // matched on the path the way the operations beside them are.
+        if svc.name == crate::datasources_upload::SERVICE {
+            for name in [
                 crate::validate_geojson::COMMAND,
-            ));
+                crate::datasources_upload::COMMAND,
+            ] {
+                let path = [crate::datasources_upload::GROUP, name];
+                if wanted_path.len() <= path.len()
+                    && path
+                        .iter()
+                        .zip(wanted_path)
+                        .all(|(have, want)| have == want)
+                {
+                    out.extend(builtin_command_in(app, &svc.name, &path));
+                }
+            }
         }
-    }
-
-    // Hand-written, under a generated group: the one subcommand by name, so
-    // the generated ones beside it are not listed twice.
-    let upload = crate::datasources_upload::COMMAND;
-    if wants(crate::datasources_upload::SERVICE) && wanted_command.is_none_or(|w| w == upload) {
-        out.extend(builtin_commands(
-            app,
-            crate::datasources_upload::SERVICE,
-            Some(upload),
-        ));
     }
 
     if wants("auth") {
@@ -908,26 +905,31 @@ fn builtin_commands(app: &Command, group: &str, wanted: Option<&str>) -> Vec<Com
     parent
         .get_subcommands()
         .filter(|cmd| wanted.is_none_or(|w| w == cmd.get_name()))
-        .map(|cmd| builtin_entry(group, cmd))
+        .map(|cmd| builtin_entry(group, cmd.get_name(), cmd))
         .collect()
 }
 
-/// One hand-written command in a group whose other commands are API ones.
-fn builtin_command_in(app: &Command, group: &str, name: &str) -> Option<CommandEntry> {
-    let cmd = app.find_subcommand(group)?.find_subcommand(name)?;
-    Some(builtin_entry(group, cmd))
+/// One hand-written command among API ones, by its path under the service:
+/// `datasources upload` under `db`.
+fn builtin_command_in(app: &Command, service: &str, path: &[&str]) -> Option<CommandEntry> {
+    let cmd = path
+        .iter()
+        .try_fold(app.find_subcommand(service)?, |cmd, segment| {
+            cmd.find_subcommand(segment)
+        })?;
+    Some(builtin_entry(service, &path.join(" "), cmd))
 }
 
-fn builtin_entry(group: &str, cmd: &Command) -> CommandEntry {
+/// `name` is the path under `group`, as an API command's is: `draft get`.
+fn builtin_entry(group: &str, name: &str, cmd: &Command) -> CommandEntry {
     CommandEntry {
-        command: format!("mapbox {group} {}", cmd.get_name()),
+        command: format!("mapbox {group} {name}"),
         service: group.to_string(),
-        name: cmd.get_name().to_string(),
+        name: name.to_string(),
         kind: Kind::Builtin,
         summary: about(cmd),
         description: long_about(cmd),
-        deprecated: crate::deprecation::find(&crate::deprecation::path(group, cmd.get_name()))
-            .is_some(),
+        deprecated: crate::deprecation::find(&crate::deprecation::path(group, name)).is_some(),
         request: None,
         detail_command: None,
         aliases: vec![],
@@ -1226,6 +1228,40 @@ mod tests {
         described.sort();
 
         assert_eq!(described, runnable);
+    }
+
+    /// The hand-written commands among `db datasources`' operations are
+    /// matched on their whole path, as the operations are.
+    #[test]
+    fn a_target_finds_the_hand_written_commands_under_a_nested_group() {
+        let specs = specs();
+        let app = crate::build_app(&specs);
+        let target = |path: &[&str]| -> Vec<(String, String, String)> {
+            let path: Vec<String> = path.iter().map(ToString::to_string).collect();
+            build(&app, &specs, &path)
+                .commands
+                .into_iter()
+                .filter(|entry| entry.kind == Kind::Builtin)
+                .map(|entry| (entry.command, entry.service, entry.name))
+                .collect()
+        };
+        let entry = |name: &str| {
+            (
+                format!("mapbox db datasources {name}"),
+                "db".to_string(),
+                format!("datasources {name}"),
+            )
+        };
+
+        let both = vec![entry("validate-geojson"), entry("upload")];
+        assert_eq!(target(&["db"]), both);
+        assert_eq!(target(&["db", "datasources"]), both);
+        assert_eq!(target(&["db", "datasources", "upload"]), [entry("upload")]);
+        assert_eq!(
+            target(&["db", "datasources", "validate-geojson"]),
+            [entry("validate-geojson")]
+        );
+        assert!(target(&["db", "datasources", "list"]).is_empty());
     }
 
     /// `--schema` is a description, and a description of a command that

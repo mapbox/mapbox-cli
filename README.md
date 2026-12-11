@@ -81,11 +81,11 @@ taking the newest, with or without the leading `v`, so the version
 `mapbox --version` prints can be pasted straight in:
 
 ```sh
-curl -fsSL https://cli.mapbox.com/install.sh | MAPBOX_CLI_VERSION=1.1.1 sh
+curl -fsSL https://cli.mapbox.com/install.sh | MAPBOX_CLI_VERSION=2.0.0 sh
 ```
 
 ```powershell
-$env:MAPBOX_CLI_VERSION = '1.1.1'; irm https://cli.mapbox.com/install.ps1 | iex
+$env:MAPBOX_CLI_VERSION = '2.0.0'; irm https://cli.mapbox.com/install.ps1 | iex
 ```
 
 Both scripts put the install directory on your `PATH`: `install.sh` adds a
@@ -138,7 +138,7 @@ Six targets are published: `aarch64-apple-darwin`, `x86_64-apple-darwin`,
 then extract:
 
 ```sh
-version=v1.1.1
+version=v2.0.0
 file=mapbox-${version}-aarch64-apple-darwin.tar.gz
 
 curl -fsSLO "https://cli.mapbox.com/${version}/${file}"
@@ -153,7 +153,7 @@ On Windows the archive is a `.zip`, and PowerShell can read the manifest
 directly:
 
 ```powershell
-$version = 'v1.1.1'
+$version = 'v2.0.0'
 $target  = 'x86_64-pc-windows-msvc'
 
 $manifest = Invoke-RestMethod "https://cli.mapbox.com/$version/manifest.json"
@@ -174,10 +174,12 @@ This uses `Invoke-WebRequest` and `Get-FileHash` because Windows PowerShell
 Use `latest` in place of the version for whatever is current. Each archive
 holds one file, the `mapbox` executable.
 
-The macOS builds are not code-signed with a Developer ID. `curl` attaches no
-quarantine flag, which is why the commands above run, but a download through
-a browser does, and Gatekeeper will refuse an unsigned binary that carries
-one. Clear it with `xattr -d com.apple.quarantine mapbox`.
+From 2.0.0 on, the macOS builds are signed with Mapbox's Developer ID and
+notarized by Apple, so Gatekeeper opens them even after a browser download.
+A bare binary can't carry a stapled ticket, so Gatekeeper checks the
+notarization online on the first launch. Earlier versions are unsigned: if a
+browser download of one is refused, clear its quarantine flag with
+`xattr -d com.apple.quarantine mapbox`.
 
 ### Build from source
 
@@ -239,7 +241,7 @@ Each Mapbox API is a command group, with one subcommand per operation:
 
 ```sh
 mapbox accounts <operation>
-mapbox datasources <operation>
+mapbox db datasources <operation>
 mapbox feedback <operation>
 mapbox fonts <operation>
 mapbox geocoder <operation>
@@ -262,7 +264,8 @@ assembled from operations declared by the Styles, Tilesets API v2, Raster
 Tiles and Vector Tiles specs.
 
 An operation can nest one level deeper where a group reads better, as in
-`mapbox styles draft get`, `draft update` and `draft delete`.
+`mapbox styles draft get`, `draft update` and `draft delete`, or every
+`mapbox db datasources` command.
 
 For example:
 
@@ -273,7 +276,8 @@ mapbox styles create --data '{"name": "My Style", "version": 8, ...}'
 
 Groups are assigned per operation, not per spec file, so `sprites` and
 `tilesets` each collect operations from several specs. A few nest one level
-deeper where that reads better, as in `mapbox styles draft get`.
+deeper where that reads better, as in `mapbox styles draft get` and
+`mapbox db datasources list`.
 
 [docs/commands.md](./docs/commands.md) lists every command with its
 parameters and sample output.
@@ -478,7 +482,7 @@ not before. A read-only command rejects it.
 | --- | --- |
 | A normal request (`GET`, or a typed `--data` body) | 60 seconds |
 | A `--file` upload, or a `--data @<path>` / `@-` body | 15 minutes |
-| The file sent by `datasources upload` | 15 minutes, or the file's size at 1 Mbit/s if longer |
+| The file sent by `db datasources upload` | 15 minutes, or the file's size at 1 Mbit/s if longer |
 
 `--timeout <SECONDS>` overrides either, `MAPBOX_TIMEOUT` sets it for a
 whole shell.

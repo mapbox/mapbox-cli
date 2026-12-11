@@ -203,6 +203,35 @@ fn optional_positionals_and_false_flags_are_described() {
 }
 
 #[test]
+fn a_json_data_argument_carries_its_body_schema_and_example() {
+    let argument = |args: &[&str], name: &str| {
+        commands(&schema(args))[0]["arguments"]
+            .as_array()
+            .expect("arguments")
+            .iter()
+            .find(|arg| arg["name"] == name)
+            .cloned()
+    };
+
+    let data = argument(&["tilesets", "create", "--schema"], "data").expect("--data");
+    assert_eq!(data["body_schema"]["properties"]["name"]["type"], "string");
+    assert_eq!(data["example"]["name"], "Trees");
+
+    // Absent, not null, on a command without a body.
+    let value = schema(&["styles", "list", "--schema"]);
+    for arg in commands(&value)[0]["arguments"]
+        .as_array()
+        .expect("arguments")
+    {
+        let arg = arg.as_object().expect("an object");
+        assert!(
+            !arg.contains_key("body_schema") && !arg.contains_key("example"),
+            "{arg:?}"
+        );
+    }
+}
+
+#[test]
 fn the_account_the_url_needs_is_listed_as_an_argument() {
     // `{username}` has no parameter of its own — the executor fills it from
     // the global flag. A schema that showed the placeholder and nothing that

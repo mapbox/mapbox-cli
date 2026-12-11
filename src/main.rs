@@ -36,6 +36,7 @@ mod agent_skills;
 #[cfg(test)]
 mod api_command_surface;
 mod auth;
+mod body_help;
 mod cli_token;
 mod commands;
 mod completion;
@@ -432,6 +433,15 @@ fn build_operation_command(op: &spec::Operation) -> Command {
                             .to_string(),
                     }),
             );
+            if let Some((schema, example)) = body.data_schema() {
+                let header = *output::theme::styles().get_header();
+                cmd = cmd.after_help(body_help::section(
+                    schema,
+                    example,
+                    header,
+                    help_layout::page_width(),
+                ));
+            }
         }
 
         if let Some(content_type) = body.file_content_type() {

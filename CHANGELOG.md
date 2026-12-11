@@ -37,6 +37,13 @@ that may never merge. They are not releases and are not listed here.
   lasted and when the next check goes out. A wait that runs out exits 1 with the new error code `wait_timeout`, and a waited-on
   job that fails with the new `job_failed`. All five commands are new in
   this release, so no shipped behavior changes.
+- `--help` for a command that takes a JSON `--data` body, such as
+  `tilesets create`, `tilesets update-recipe` or `datasources create`, now
+  lists the body's fields with their types, whether each is required and
+  its limits, followed by the spec's example body when it has one. In
+  `--schema`, that command's `data` argument gains `body_schema`, the
+  body's JSON Schema, and `example`. Commands without `--data` are
+  unchanged.
 - New `mapbox datasources upload <id> <file>` uploads a file to a
   datasource, creating the datasource first if it doesn't exist. The file
   goes up in one request, which commits it, and the upload's state is

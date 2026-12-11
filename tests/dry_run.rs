@@ -311,6 +311,71 @@ fn datasources_delete_branch_describes_the_delete() {
     );
 }
 
+/// `null` clears the display name, so it has to reach the body as `null`
+/// rather than be dropped as a missing value.
+#[test]
+fn datasources_update_properties_sends_a_null_display_name() {
+    let config = config_dir("datasources-update-properties");
+    let out = run(
+        &config,
+        &[
+            "-o",
+            "json",
+            "--username",
+            "zz-clitest",
+            "--token",
+            "sk.a-test-token",
+            "db",
+            "datasources",
+            "update-properties",
+            "zz-clitest-datasource",
+            "--data",
+            r#"{"display_name":null}"#,
+            "--dry-run",
+        ],
+    );
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let plan = json(&stdout(&out));
+    assert_eq!(plan["method"], "PUT");
+    assert_eq!(
+        plan["url"],
+        "https://api.mapbox.com/db/v1/datasources/zz-clitest/zz-clitest-datasource/properties"
+    );
+    assert_eq!(
+        plan["body"]["json"],
+        serde_json::json!({"display_name": null})
+    );
+}
+
+#[test]
+fn tilesets_delete_recipe_describes_the_delete() {
+    let config = config_dir("tilesets-delete-recipe");
+    let out = run(
+        &config,
+        &[
+            "-o",
+            "json",
+            "--username",
+            "zz-clitest",
+            "--token",
+            "sk.a-test-token",
+            "tilesets",
+            "delete-recipe",
+            "zz-clitest-tileset",
+            "--dry-run",
+        ],
+    );
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    let plan = json(&stdout(&out));
+    assert_eq!(plan["method"], "DELETE");
+    assert_eq!(
+        plan["url"],
+        "https://api.mapbox.com/tilesets/v2/zz-clitest.zz-clitest-tileset/recipe"
+    );
+}
+
 /// `db datasources upload` plans every request it may send, and its query
 /// objects are built by hand rather than by the executor, so the token's
 /// redaction is checked here in both output modes.

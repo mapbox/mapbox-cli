@@ -1477,8 +1477,13 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
     let api_command = matches
         .subcommand_name()
         .is_some_and(|name| specs.iter().any(|svc| svc.name == name))
-        // `db datasources validate-geojson` is under an API group but is not an operation.
-        && validate_geojson_matches(matches).is_none();
+        // `db datasources validate-geojson` and `upload` are under an API group,
+        // but they are hand-written and the executor never sees them.
+        && validate_geojson_matches(matches).is_none()
+        && matches
+            .subcommand_matches(datasources_upload::SERVICE)
+            .and_then(upload_matches)
+            .is_none();
     if matches.get_one::<String>(output::FILTER_ARG).is_some() && !api_command {
         return Err(CliError::new(
             "usage",

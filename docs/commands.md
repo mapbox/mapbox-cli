@@ -4029,7 +4029,8 @@ had never been fetched, so no cached copy could stand in for the answer.
 ⚠️ It also answers 204 for a style id that does not exist — verified against
 `zzznosuchstylexyz000000000`, which confirms the delete and exits 0, while
 `styles delete` on the same id returns 404. **The confirmation is not
-evidence the style existed**, and there is no prompt beforehand.
+evidence the style existed**: the prompt at a terminal, and the line after
+it, look the same whether or not it exists.
 
 ---
 

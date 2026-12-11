@@ -41,7 +41,7 @@ get a vector tile	mapbox tilesets get-mvt	agent
 fetch a raster tile from a tileset	mapbox tilesets get-tile	agent
 query features near a coordinate	mapbox tilesets query	agent
 what features are at this point	mapbox tilesets query	human
-upload a tileset	mapbox datasources upload	human
+upload a tileset	mapbox db datasources upload	human
 create a tileset from geojson	mapbox tilesets create	human
 download mvt	mapbox tilesets get-mvt	agent
 render a static map image	mapbox static get-image	agent

@@ -1,5 +1,5 @@
 {
-  "about": "Cases for `mapbox datasources validate-geojson`, each with the verdict RFC 7946 or the Datasources API's upload spec gives it. A case is `feature`, sent as the only feature of a FeatureCollection; `input`, sent as the whole input; or `input_hex`, raw bytes. `gzip` compresses the input first, and `truncate` then keeps that many bytes. An invalid case names its `rule`, the section or spec it breaks, `why`, and the `message` it must fail with; a valid one may say `why` where the verdict is a choice.",
+  "about": "Cases for `mapbox db datasources validate-geojson`, each with the verdict RFC 7946 or the Datasources API's upload spec gives it. A case is `feature`, sent as the only feature of a FeatureCollection; `input`, sent as the whole input; or `input_hex`, raw bytes. `gzip` compresses the input first, and `truncate` then keeps that many bytes. An invalid case names its `rule`, the section or spec it breaks, `why`, and the `message` it must fail with; a valid one may say `why` where the verdict is a choice.",
   "cases": [
     {"name": "point", "feature": {"type": "Feature", "geometry": {"type": "Point", "coordinates": [1.5, 2.5]}, "properties": {}}, "valid": true},
     {"name": "point-3d", "feature": {"type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 2, 3]}, "properties": {}}, "valid": true},

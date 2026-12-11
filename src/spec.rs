@@ -500,12 +500,12 @@ const WITHHELD_OPERATIONS: &[(&str, &str, &str)] = &[
     ("maps", "getLegacyTile", "legacy v1-v3 API is retired"),
     // The three steps of one upload, which only work in order and with the
     // upload id carried from the first to the others. A command each would
-    // leave that to the caller. `datasources upload` sends the first with
+    // leave that to the caller. `db datasources upload` sends the first with
     // the whole file, which needs neither of the others, with its request
     // shape read from this spec.
-    ("datasources", "initUploadV3", "a step of an upload"),
-    ("datasources", "uploadChunkV3", "a step of an upload"),
-    ("datasources", "commitUploadV3", "a step of an upload"),
+    ("db", "initUploadV3", "a step of an upload"),
+    ("db", "uploadChunkV3", "a step of an upload"),
+    ("db", "commitUploadV3", "a step of an upload"),
 ];
 
 fn withheld(service_name: &str, operation_id: &str) -> bool {
@@ -842,8 +842,11 @@ pub const MAPBOX_SPEC_ENTRIES: &[SpecEntry] = &[
         name: "accounts",
         yaml: include_str!("../openapi/api-accounts/tokens-api.yaml"),
     },
+    // `db`, the service every operation in it is filed under, so the service
+    // keeps this file's `info`: its description says which scope each
+    // endpoint needs and how an upload proceeds.
     SpecEntry {
-        name: "datasources",
+        name: "db",
         yaml: include_str!("../openapi/api-sources/api-sources.production.v1.yaml"),
     },
     SpecEntry {
@@ -1038,10 +1041,16 @@ const MERGED_SERVICES: &[(&str, &str, &str)] = &[
 /// path, service included — that's how `crate::build_service_command`
 /// looks it up. `every_command_group_is_described` checks this table
 /// against the groups the surface actually builds.
-const COMMAND_GROUPS: &[(&str, &str)] = &[(
-    "styles draft",
-    "Work with a style's draft, the unpublished copy edits are made against",
-)];
+const COMMAND_GROUPS: &[(&str, &str)] = &[
+    (
+        "styles draft",
+        "Work with a style's draft, the unpublished copy edits are made against",
+    ),
+    (
+        "db datasources",
+        "Create datasources, upload data to them, and manage their versions and branches",
+    ),
+];
 
 /// The help line for a command group, by its whole path: `styles draft`.
 pub fn command_group_about(path: &str) -> Option<&'static str> {

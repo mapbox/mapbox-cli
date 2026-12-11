@@ -24,7 +24,7 @@ add svg icons to my style	mapbox sprites upload|mapbox sprites upload-batch	huma
 add a whole folder of svg icons at once	mapbox sprites upload-batch	human	https://docs.mapbox.com/style-spec/reference/sprite.md
 which fontstacks can i use for labels	mapbox fonts list	human	https://docs.mapbox.com/api/maps/fonts/
 remove a font i uploaded by mistake	mapbox fonts delete	human	https://docs.mapbox.com/api/maps/fonts/
-turn populated places data into vector tiles	mapbox datasources upload|mapbox tilesets create|mapbox tilesets publish	human	https://docs.mapbox.com/help/tutorials/get-started-mts-and-tilesets-cli.md
+turn populated places data into vector tiles	mapbox db datasources upload|mapbox tilesets create|mapbox tilesets publish	human	https://docs.mapbox.com/help/tutorials/get-started-mts-and-tilesets-cli.md
 check a recipe is valid before using it	mapbox tilesets validate-recipe	human	https://pypi.org/project/mapbox-tilesets/1.5.0
 why did my tileset fail to publish	mapbox tilesets get-job|mapbox tilesets list-jobs	human	https://docs.mapbox.com/mapbox-tiling-service/guides/errors/
 find out which source features were dropped	mapbox tilesets get-job	human	https://docs.mapbox.com/mapbox-tiling-service/guides/frequentlyaskedquestions.md

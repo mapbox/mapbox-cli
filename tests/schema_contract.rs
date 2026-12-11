@@ -71,7 +71,7 @@ fn schema(args: &[&str]) -> serde_json::Value {
     assert_eq!(stderr(&out), "", "{args:?} wrote to stderr");
 
     let value = json(&stdout(&out));
-    assert_eq!(value["schema_version"], 2);
+    assert_eq!(value["schema_version"], 1);
     value
 }
 

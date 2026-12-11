@@ -29,8 +29,7 @@ that may never merge. They are not releases and are not listed here.
   the `usage` error code and exit code 2, and points to those two commands
   and their `--help`. `--schema` no longer has the `passthrough` kind or the
   `forwards_to` and `note` fields, which only this command used, and
-  reports `schema_version` 2. `auth whoami` no longer notes
-  `MapboxAccessToken`, since nothing reads it.
+  `auth whoami` no longer notes `MapboxAccessToken`, since nothing reads it.
 - **Breaking**: `install.sh` no longer offers to install the Python Tilesets
   CLI, and `install.ps1` no longer mentions it. `MAPBOX_INSTALL_TILESETS` is
   ignored.

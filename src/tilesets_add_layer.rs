@@ -387,6 +387,8 @@ pub fn run(
         update_url: &update_url,
     };
 
+    let qualified = format!("{account}.{}", request.tileset);
+    output::progress(&format!("Checking tileset {qualified}."));
     let query = datasources_upload::with_token(token.current(), &extra);
     let recipe = tilesets_api.read_recipe(&query)?;
     check_room(recipe.as_ref(), &request, false, username)?;
@@ -439,6 +441,10 @@ pub fn run(
     }
     recipe["layers"][&request.layer] = layer_config;
 
+    output::progress(&format!(
+        "Adding layer {} to tileset {qualified}.",
+        request.layer
+    ));
     let query = datasources_upload::with_token(token.current(), &extra);
     let written = tilesets_api.write_recipe(&query, &recipe).map_err(|err| {
         if created {
@@ -448,7 +454,6 @@ pub fn run(
         }
     })?;
 
-    let qualified = format!("{account}.{}", request.tileset);
     let created_note = if created {
         format!(" from new datasource `{}`", request.datasource)
     } else {
@@ -551,7 +556,10 @@ fn create_datasource(
     )?;
     match created.status {
         200..=299 => {
-            output::progress(&format!("Created datasource {}.", request.datasource));
+            output::progress(&match display_name(path) {
+                Some(name) => format!("Created datasource {} ({name}).", request.datasource),
+                None => format!("Created datasource {}.", request.datasource),
+            });
             Ok(())
         }
         409 => {

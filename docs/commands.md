@@ -4481,14 +4481,18 @@ mapbox tilesets add-layer trees --username user --datasource cafes --layer point
 #### Outputs
 
 Run live on 2026-12-14, on a test tileset, with the account and an
-existing datasource's id replaced, and the file's path shortened. Progress goes to stderr:
+existing datasource's id replaced, and the file's path shortened. Progress
+goes to stderr, one line per step; these lines were taken again against a
+local server once the first and last steps got one:
 
 ```text
-Created datasource 2r745pvkzu6brs1lo4sl.
+Checking tileset user.ncgmu3ygqypw.
+Created datasource 2r745pvkzu6brs1lo4sl (cli-add-layer-points).
 Uploading cli-add-layer-points.geojson (0.0 MiB)
 Waiting up to 30m for upload 204256c9-d9f3-4c12-80fd-019e7d346d76. Stopping the wait leaves it running.
      0s  · committed
      5s  ✓ completed
+Adding layer 2r745pvkzu6brs1lo4sl to tileset user.ncgmu3ygqypw.
 ```
 
 With `-o text`, stdout is one line:

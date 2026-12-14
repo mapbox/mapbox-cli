@@ -90,6 +90,10 @@ fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
 #[test]
 fn the_result_is_the_only_thing_on_stdout() {
     let config = config_dir("result");
@@ -127,6 +131,17 @@ fn the_result_is_the_only_thing_on_stdout() {
     assert_eq!(result["created_datasource"], false);
     assert_eq!(result["version"], "2");
 
+    let progress = stderr(&out);
+    assert!(
+        progress.contains("Checking tileset user.project."),
+        "{progress}"
+    );
+    assert!(
+        progress.contains("Adding layer cafes to tileset user.project."),
+        "{progress}"
+    );
+    assert!(!progress.contains("Created datasource"), "{progress}");
+
     let seen = server.join().expect("the server thread");
     let methods: Vec<&str> = seen
         .iter()
@@ -139,4 +154,58 @@ fn the_result_is_the_only_thing_on_stdout() {
         written["layers"]["cafes"]["source"],
         "mapbox://datasource/user/cafes"
     );
+}
+
+#[test]
+fn each_step_of_an_upload_is_reported_on_stderr() {
+    let config = config_dir("upload");
+    let file = config.join("cafes.geojson");
+    std::fs::write(&file, r#"{"type":"FeatureCollection","features":[]}"#).expect("write");
+    let empty =
+        serde_json::json!({ "recipe": { "version": 1, "layers": {} }, "version": "1" }).to_string();
+    let (server, base_url) = serve(vec![
+        ("200 OK", empty.clone()),
+        ("200 OK", r#"{"id":"cafes-data"}"#.to_string()),
+        (
+            "202 Accepted",
+            r#"{"upload_id":"u1","upload_type":"singlepart","status":"completed"}"#.to_string(),
+        ),
+        ("200 OK", empty),
+        (
+            "200 OK",
+            serde_json::json!({ "recipe": {}, "version": "2" }).to_string(),
+        ),
+    ]);
+    let out = command(&config, &base_url)
+        .args(["-o", "json", "--username", "user", "--token", "pk.test"])
+        .args([
+            "tilesets",
+            "add-layer",
+            "project",
+            "--datasource",
+            "cafes-data",
+        ])
+        .arg("--file")
+        .arg(&file)
+        .output()
+        .expect("run mapbox");
+
+    let progress = stderr(&out);
+    assert!(out.status.success(), "{progress}");
+    let steps = [
+        "Checking tileset user.project.",
+        "Created datasource cafes-data (cafes).",
+        "Uploading ",
+        "Adding layer cafes-data to tileset user.project.",
+    ];
+    let mut from = 0;
+    for step in steps {
+        let at = progress[from..]
+            .find(step)
+            .unwrap_or_else(|| panic!("{step:?} after byte {from} in {progress}"));
+        from += at + step.len();
+    }
+    let text = stdout(&out);
+    assert!(steps.iter().all(|step| !text.contains(step)), "{text}");
+    assert_eq!(server.join().expect("the server thread").len(), 5);
 }

@@ -26,6 +26,15 @@ that may never merge. They are not releases and are not listed here.
   that `--permanent` requests are billed separately and aren't in the free
   tier. `geocoder forward --help` also gives the 30-word limit for Japanese
   search text. No flag is added or removed.
+- New `mapbox tilesets add-layer <id> --file <path>`: uploads a local file to
+  a new datasource and adds it to a tileset as a new layer, with Data
+  Workbench's "Upload data" defaults, without publishing.
+  `--datasource <id>` without `--file` adds an existing datasource instead.
+  A taken layer name, a tileset with 20 layers, or an existing datasource
+  given with `--file` fails before anything is created, with the error codes
+  `layer_exists`, `too_many_layers` and `datasource_exists`. The first two
+  are checked again after an upload; failing then leaves the new datasource,
+  and the error says how to finish.
 
 ## 2.0.0 - 2026-12-14
 

@@ -4041,7 +4041,9 @@ come from Tilesets API v2: create a tileset, edit its recipe, publish it and
 follow the job. The other three fetch tiles: raster from the Raster Tiles
 API, vector from the Vector Tiles API, and `query` from the Tilequery API.
 They are one command group (#116) because a caller asking about a tileset
-is asking the same kind of question whichever API answers it.
+is asking the same kind of question whichever API answers it. One more,
+`add-layer`, is written by hand: it adds a local file or a datasource to a
+tileset as Data Workbench does.
 
 Reading a tileset, its recipe or its jobs, quoting a publish, and every
 change need `datasources:read` as well as a `tilesets:*` scope; `list` and
@@ -4403,6 +4405,106 @@ Live:
 
 </td></tr>
 </table>
+
+### `mapbox tilesets add-layer`
+
+Add a local file or a datasource to a tileset as a new layer, without
+publishing. Data Workbench shows a tileset's working recipe, so the layer
+appears there at once. Written by hand on top of `get-recipe`,
+`update-recipe` and the `db datasources` operations, and needs the same
+scopes as they do.
+
+With `--file`, the file goes to a new datasource the way
+[`db datasources upload`](#mapbox-db-datasources-upload) sends it, up to
+300 MiB, and the command waits up to 30 minutes for the ingestion before it
+adds the layer. With only `--datasource`, an existing datasource is added
+and nothing is uploaded.
+
+The defaults match Data Workbench's "Upload data", so a layer added here and
+one added there look the same:
+
+| | Default | Set with |
+| --- | --- | --- |
+| Datasource id | 20 random characters of `[0-9a-z]` | `--datasource` |
+| Datasource display name | The file name without its extension | — |
+| Layer name | The datasource id | `--layer` |
+| Zoom range | 0 to 12 | `--minzoom`, `--maxzoom` |
+| Simplification | 1 | — |
+| Source branch | None, so the datasource's default | — |
+
+Existing layers are kept, and a tileset with no recipe gets a new one. For
+other layer settings, edit the recipe with `get-recipe` and
+`update-recipe`.
+
+Nothing is created or changed, and the command exits with one of these
+error codes, if:
+
+- `layer_exists`: the tileset already has a layer with that name.
+- `too_many_layers`: the tileset already has 20 layers, the most Data
+  Workbench allows.
+- `datasource_exists`: the datasource given with `--file` already exists.
+  To add data to it, use `db datasources upload`.
+
+The recipe is read again once the upload is ingested, and the first two
+checks run again, since the recipe may have changed meanwhile.
+`update-recipe` replaces the whole recipe, so a change someone else makes
+between that read and the write is lost. If anything fails after the
+datasource was created, the error says so and ends with the
+`add-layer --datasource` command that finishes the job once the datasource
+has data. For `layer_exists`, the fix shows that command with
+`--layer <name>` to fill in instead.
+
+#### Parameters
+
+`<id>` is the tileset id within the account. One of `--file` and
+`--datasource` is required.
+
+| Parameter | Effect |
+| --- | --- |
+| `--file <path>` | A local file to upload to a new datasource. Its format is read the way `db datasources upload` reads it. |
+| `--datasource <id>` | The datasource to add. With `--file`, the id of the new datasource; without it, a random one. |
+| `--layer <name>` | The new layer's name. Defaults to the datasource id. |
+| `--minzoom <zoom>` | The layer's lowest zoom, 0 to 16. Default 0. |
+| `--maxzoom <zoom>` | The layer's highest zoom, 0 to 16. Default 12. |
+
+`--dry-run` lists every request without sending any, and the layer that
+would be added. A generated datasource id is generated again by the real
+run.
+
+#### Examples
+
+```sh
+mapbox tilesets add-layer trees --username user --file cafes.geojson
+mapbox tilesets add-layer trees --username user --datasource cafes --layer points --maxzoom 14
+```
+
+#### Outputs
+
+Run live on 2026-12-14, on a test tileset, with the account and an
+existing datasource's id replaced, and the file's path shortened. Progress goes to stderr:
+
+```text
+Created datasource 2r745pvkzu6brs1lo4sl.
+Uploading cli-add-layer-points.geojson (0.0 MiB)
+Waiting up to 30m for upload 204256c9-d9f3-4c12-80fd-019e7d346d76. Stopping the wait leaves it running.
+     0s  · committed
+     5s  ✓ completed
+```
+
+With `-o text`, stdout is one line:
+
+```text
+Added layer `2r745pvkzu6brs1lo4sl` to tileset `user.ncgmu3ygqypw` from new datasource `2r745pvkzu6brs1lo4sl`. It isn't published: Data Workbench shows it now, and `mapbox tilesets publish ncgmu3ygqypw` publishes it.
+```
+
+With `-o json`, the stored recipe and its preview version, as
+`update-recipe` answers them, follow what was added. Here with
+`--datasource cafes --layer cli-existing-points`, and the
+recipe's other layers left out:
+
+```json
+{"created_datasource":false,"datasource":"cafes","layer":"cli-existing-points","recipe":{"layers":{"cli-existing-points":{"features":{"simplification":1},"maxzoom":12,"minzoom":0,"source":"mapbox://datasource/user/cafes"}},"version":1},"tileset":"user.ncgmu3ygqypw","version":"449a9c898d736520"}
+```
 
 ### `mapbox tilesets delete-recipe`
 

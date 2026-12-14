@@ -66,6 +66,7 @@ mod spec;
 mod telemetry;
 mod telemetry_event;
 mod telemetry_sink;
+mod tilesets_add_layer;
 mod uninstall;
 mod update_check;
 mod validate_geojson;
@@ -825,6 +826,16 @@ fn build_app(specs: &[ServiceSpec]) -> Command {
                 }
             });
         }
+        // Hand-written too. It needs the datasources spec as well as its own.
+        if svc.name == tilesets_add_layer::SERVICE {
+            let add_layer = specs
+                .iter()
+                .find(|db| db.name == datasources_upload::SERVICE)
+                .and_then(|db| tilesets_add_layer::command(svc, db));
+            if let Some(add_layer) = add_layer {
+                service = service.subcommand(add_layer);
+            }
+        }
         app = app.subcommand(service);
     }
 
@@ -1477,13 +1488,15 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
     let api_command = matches
         .subcommand_name()
         .is_some_and(|name| specs.iter().any(|svc| svc.name == name))
-        // `db datasources validate-geojson` and `upload` are under an API group,
-        // but they are hand-written and the executor never sees them.
+        // `db datasources validate-geojson` and `upload`, and `tilesets
+        // add-layer`, are under an API group, but they are hand-written and
+        // the executor never sees them.
         && validate_geojson_matches(matches).is_none()
         && matches
             .subcommand_matches(datasources_upload::SERVICE)
             .and_then(upload_matches)
-            .is_none();
+            .is_none()
+        && add_layer_matches(matches).is_none();
     if matches.get_one::<String>(output::FILTER_ARG).is_some() && !api_command {
         return Err(CliError::new(
             "usage",
@@ -1649,52 +1662,58 @@ fn run(app: &Command, specs: &[ServiceSpec], matches: &ArgMatches, mode: Mode) -
                 .iter()
                 .find(|s| s.name == datasources_upload::SERVICE)
                 .expect("the datasources spec is bundled");
-            let dry_run = executor::wants_dry_run(upload_matches);
-            let stored_creds = if dry_run {
-                auth::load_credentials(profile)
-            } else {
-                auth::load_fresh_credentials(debug, profile)
-            };
-            let resolved = auth::resolve_token(
+            let session = UploadSession {
                 matches,
                 use_login,
-                stored_creds.as_ref().map(|c| c.access_token.as_str()),
-            );
-            let token = resolved.as_ref().map(|(_, token)| token.clone());
-            if use_login && token.is_none() {
-                return Err(no_stored_credentials(profile));
-            }
-            if let Some((source, token)) = &resolved {
-                run_record::set_token(*source, token);
-            }
-            let username: Option<String> = matches
-                .get_one::<String>("username")
-                .cloned()
-                .or_else(|| stored_creds.as_ref().and_then(|c| c.username.clone()));
-            let flags = executor::RunFlags {
+                profile,
                 debug,
                 assume_yes,
-                dry_run,
-                timeout: http::requested(matches),
-                referer: None,
             };
-            let refresh = || auth::load_fresh_credentials(debug, profile).map(|c| c.access_token);
-            let from_login = matches!(resolved, Some((auth::TokenSource::Login, _)));
-            let token = datasources_upload::Token {
-                token,
-                refresh: from_login.then_some(&refresh as &dyn Fn() -> Option<String>),
-                username: username.as_deref(),
+            session.run(upload_matches, |token, auth_fix, flags| {
+                datasources_upload::run(
+                    svc,
+                    upload_matches,
+                    token,
+                    auth_fix,
+                    flags,
+                    mode,
+                    &wait::SystemClock,
+                )
+            })?
+        }
+        // Hand-written under a generated group, like `upload` above, and
+        // sending with its token the same way.
+        Some((tilesets_add_layer::SERVICE, _)) if add_layer_matches(matches).is_some() => {
+            let own = add_layer_matches(matches).expect("the subcommand was just matched by name");
+            let find = |name: &str| {
+                specs
+                    .iter()
+                    .find(|s| s.name == name)
+                    .expect("the spec is bundled")
             };
-            let auth_fix = |e: anyhow::Error| auth::with_auth_fix(e, matches, use_login, profile);
-            datasources_upload::run(
-                svc,
-                upload_matches,
-                token,
-                &auth_fix,
-                flags,
-                mode,
-                &wait::SystemClock,
-            )?
+            let (tilesets, db) = (
+                find(tilesets_add_layer::SERVICE),
+                find(datasources_upload::SERVICE),
+            );
+            let session = UploadSession {
+                matches,
+                use_login,
+                profile,
+                debug,
+                assume_yes,
+            };
+            session.run(own, |token, auth_fix, flags| {
+                tilesets_add_layer::run(
+                    tilesets,
+                    db,
+                    own,
+                    token,
+                    auth_fix,
+                    flags,
+                    mode,
+                    &wait::SystemClock,
+                )
+            })?
         }
         Some((svc_name, svc_matches)) => {
             let svc = specs
@@ -1883,6 +1902,83 @@ fn validate_geojson_matches(matches: &ArgMatches) -> Option<&ArgMatches> {
         .subcommand_matches(validate_geojson::SERVICE)?
         .subcommand_matches(validate_geojson::GROUP)?
         .subcommand_matches(validate_geojson::COMMAND)
+}
+
+/// `tilesets add-layer`'s own matches, when that is the command.
+fn add_layer_matches(matches: &ArgMatches) -> Option<&ArgMatches> {
+    matches
+        .subcommand_matches(tilesets_add_layer::SERVICE)?
+        .subcommand_matches(tilesets_add_layer::COMMAND)
+}
+
+/// What a hand-written command that uploads needs to resolve its token and
+/// account the way the generic service arm does, refreshing a login's token
+/// before each request since an upload can outlast it.
+struct UploadSession<'a> {
+    matches: &'a ArgMatches,
+    use_login: bool,
+    profile: Option<&'a str>,
+    debug: bool,
+    assume_yes: bool,
+}
+
+impl UploadSession<'_> {
+    /// `own` is the command's own matches, which say whether it is a dry run.
+    fn run(
+        &self,
+        own: &ArgMatches,
+        command: impl FnOnce(
+            datasources_upload::Token<'_>,
+            &dyn Fn(anyhow::Error) -> anyhow::Error,
+            executor::RunFlags,
+        ) -> Result<()>,
+    ) -> Result<()> {
+        let UploadSession {
+            matches,
+            use_login,
+            profile,
+            debug,
+            assume_yes,
+        } = *self;
+        let dry_run = executor::wants_dry_run(own);
+        let stored_creds = if dry_run {
+            auth::load_credentials(profile)
+        } else {
+            auth::load_fresh_credentials(debug, profile)
+        };
+        let resolved = auth::resolve_token(
+            matches,
+            use_login,
+            stored_creds.as_ref().map(|c| c.access_token.as_str()),
+        );
+        let token = resolved.as_ref().map(|(_, token)| token.clone());
+        if use_login && token.is_none() {
+            return Err(no_stored_credentials(profile));
+        }
+        if let Some((source, token)) = &resolved {
+            run_record::set_token(*source, token);
+        }
+        let username: Option<String> = matches
+            .get_one::<String>("username")
+            .cloned()
+            .or_else(|| stored_creds.as_ref().and_then(|c| c.username.clone()));
+        let flags = executor::RunFlags {
+            debug,
+            assume_yes,
+            dry_run,
+            timeout: http::requested(matches),
+            referer: None,
+        };
+        let refresh = || auth::load_fresh_credentials(debug, profile).map(|c| c.access_token);
+        let from_login = matches!(resolved, Some((auth::TokenSource::Login, _)));
+        let token = datasources_upload::Token {
+            token,
+            refresh: from_login.then_some(&refresh as &dyn Fn() -> Option<String>),
+            username: username.as_deref(),
+        };
+        let auth_fix = |e: anyhow::Error| auth::with_auth_fix(e, matches, use_login, profile);
+        command(token, &auth_fix, flags)
+    }
 }
 
 /// `db datasources upload`'s own matches, given `db`'s, when that is the command.

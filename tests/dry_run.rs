@@ -441,6 +441,76 @@ fn datasources_upload_plans_every_request_without_the_token() {
     assert_eq!(upload["query"]["access_token"], "<redacted>");
 }
 
+#[test]
+fn tilesets_add_layer_plans_every_request_without_the_token() {
+    let config = config_dir("tilesets-add-layer");
+    let file = config.join("cafes.geojson");
+    std::fs::write(&file, r#"{"type":"FeatureCollection","features":[]}"#).expect("write");
+    let file = file.display().to_string();
+    let args = |mode: &'static str| {
+        [
+            "-o",
+            mode,
+            "--username",
+            "zz-clitest",
+            "--token",
+            "sk.a-test-token",
+            "tilesets",
+            "add-layer",
+            "project",
+            "--file",
+            &file,
+            "--dry-run",
+        ]
+        .map(String::from)
+    };
+
+    for mode in ["json", "text"] {
+        let argv = args(mode);
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let out = run(&config, &argv);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(!stdout(&out).is_empty());
+        assert!(
+            !stdout(&out).contains("sk.a-test-token"),
+            "{}",
+            stdout(&out)
+        );
+        assert!(
+            !stderr(&out).contains("sk.a-test-token"),
+            "{}",
+            stderr(&out)
+        );
+    }
+
+    let argv = args("json");
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let plan = json(&stdout(&run(&config, &argv)));
+    let requests = plan["requests"].as_array().expect("a list of requests");
+    let methods: Vec<&str> = requests
+        .iter()
+        .map(|request| request["method"].as_str().expect("a method"))
+        .collect();
+    // Read the recipe (and the tileset), create, upload, read again, write.
+    assert_eq!(methods, ["GET", "GET", "POST", "POST", "GET", "PUT"]);
+    assert!(requests
+        .iter()
+        .all(|request| request["query"]["access_token"] == "<redacted>"));
+    assert_eq!(plan["datasource_generated"], true);
+    assert_eq!(plan["display_name"], "cafes");
+    let datasource = plan["datasource"].as_str().expect("a datasource id");
+    assert_eq!(plan["layer"], datasource);
+    assert_eq!(
+        plan["layer_config"],
+        serde_json::json!({
+            "source": format!("mapbox://datasource/zz-clitest/{datasource}"),
+            "minzoom": 0,
+            "maxzoom": 12,
+            "features": { "simplification": 1 }
+        })
+    );
+}
+
 /// A negative `--lon` is the case a flag parser gets wrong.
 #[test]
 fn field_flags_build_the_body_over_data() {

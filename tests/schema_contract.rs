@@ -507,6 +507,35 @@ fn the_hand_written_commands_describe_themselves() {
 }
 
 #[test]
+fn a_command_that_needs_one_of_two_flags_says_so() {
+    // `tilesets add-layer` needs `--file` or `--datasource`. Clap enforces
+    // that as a required group, which `--schema` has to relax to answer at
+    // all, and which no single argument's `required` can say.
+    let value = schema(&["tilesets", "add-layer", "--schema"]);
+    assert_eq!(names(&value), ["mapbox tilesets add-layer"]);
+    let arguments = commands(&value)[0]["arguments"]
+        .as_array()
+        .expect("the command's own arguments");
+    for flag in ["--file", "--datasource"] {
+        let argument = arguments
+            .iter()
+            .find(|argument| argument["flag"] == flag)
+            .unwrap_or_else(|| panic!("{flag} is described"));
+        assert_eq!(argument["required"], false, "{flag}");
+        assert_eq!(
+            argument["required_one_of"],
+            serde_json::json!(["file", "datasource"]),
+            "{flag}"
+        );
+    }
+    let layer = arguments
+        .iter()
+        .find(|argument| argument["flag"] == "--layer")
+        .expect("--layer is described");
+    assert!(layer.get("required_one_of").is_none());
+}
+
+#[test]
 fn a_token_never_reaches_the_output() {
     // The one invariant with a bad failure mode. Every way a credential can
     // arrive is present at once, including the environment variables the

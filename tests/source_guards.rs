@@ -250,6 +250,7 @@ const CARRIES_A_REQUEST_ID: &[&str] = &[
     "auth.rs",
     "datasources_upload.rs",
     "executor.rs",
+    "tilesets_add_layer.rs",
 ];
 
 /// Modules that raise `CliError::http` and deliberately carry no request id.

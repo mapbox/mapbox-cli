@@ -22,6 +22,8 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+## 2.1.0 - 2026-12-16
+
 - `geocoder forward`, `geocoder reverse` and `geocoder batch --help` now say
   that `--permanent` requests are billed separately and aren't in the free
   tier. `geocoder forward --help` also gives the 30-word limit for Japanese

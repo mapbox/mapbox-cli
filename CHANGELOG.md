@@ -22,6 +22,11 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- `geocoder forward`, `geocoder reverse` and `geocoder batch --help` now say
+  that `--permanent` requests are billed separately and aren't in the free
+  tier. `geocoder forward --help` also gives the 30-word limit for Japanese
+  search text. No flag is added or removed.
+
 ## 2.0.0 - 2026-12-14
 
 - **Breaking**: `mapbox tilesets-cli` removed, replaced by the native

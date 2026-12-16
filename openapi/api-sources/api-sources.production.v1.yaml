@@ -381,6 +381,7 @@ paths:
                     fields:
                     - name: magnitude
                       type: double
+                      filterable: true
                       null_count: 0
                       min: 2.5
                       max: 7.8
@@ -389,12 +390,20 @@ paths:
                       typical_length: null
                     - name: place
                       type: string
+                      filterable: true
                       null_count: 14
                       min: null
                       max: null
                       values: null
                       values_truncated: null
                       typical_length: 32
+                    - name: felt
+                      type: unknown
+                      filterable: false
+                      null_count: 9032
+                      type_counts:
+                        long: 3801
+                        string: 40
                     user_metadata:
                       source: usgs-feed
                     bbox:
@@ -1708,7 +1717,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/VersionSchemaField'
-          description: User property fields and their api-sources types.
+          description: |
+            Property fields. Typed fields come first, then properties
+            stored without a declared type, reported with the type observed
+            in the data.
         user_metadata:
           type: object
           additionalProperties: true
@@ -1736,12 +1748,35 @@ components:
       required:
       - name
       - type
+      - filterable
       properties:
         name:
           type: string
         type:
           type: string
-          description: Public type — boolean, double, long, string, or list<T>.
+          enum:
+          - boolean
+          - double
+          - long
+          - string
+          - object
+          - unknown
+          - list<boolean>
+          - list<double>
+          - list<long>
+          - list<string>
+          - list<object>
+          - list<unknown>
+          description: |
+            Public type. `object` is a JSON object. `unknown` covers values of
+            mixed types, only nulls, or a type with no public equivalent.
+        filterable:
+          type: boolean
+          description: |
+            Whether a Spatial Query `filter` can reference this field. `true`
+            for typed `boolean`, `double`, `long`, and `string` fields.
+            `false` for list fields and for properties stored without a
+            declared type, whatever their observed type.
         null_count:
           type:
           - integer
@@ -1768,6 +1803,33 @@ components:
           - 'null'
           minimum: 0
           description: Typical string length in characters for this field, or null if unset.
+        type_counts:
+          type:
+          - object
+          - 'null'
+          description: |
+            For an `unknown` field, the number of non-null values observed of
+            each type. Types with no values are omitted.
+          properties:
+            boolean:
+              type: integer
+              minimum: 0
+            double:
+              type: integer
+              minimum: 0
+            list:
+              type: integer
+              minimum: 0
+            long:
+              type: integer
+              minimum: 0
+            object:
+              type: integer
+              minimum: 0
+            string:
+              type: integer
+              minimum: 0
+          additionalProperties: false
     CommitUploadBody:
       type: object
       additionalProperties: false

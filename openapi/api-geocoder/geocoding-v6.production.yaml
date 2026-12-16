@@ -72,7 +72,7 @@ paths:
 
         ## Forward geocoding with search text input
 
-        Use the `q` parameter to search with a string of text. The search text should be expressed as a URL-encoded UTF-8 string, and must not contain the semicolon character (either raw or URL-encoded). Your search text, once decoded, must consist of at most 20 words and numbers separated by spacing and punctuation, and at most 256 characters.
+        Use the `q` parameter to search with a string of text. The search text should be expressed as a URL-encoded UTF-8 string, and must not contain the semicolon character (either raw or URL-encoded). Your search text, once decoded, must consist of at most 20 words and numbers separated by spacing and punctuation, and at most 256 characters. Search text that contains Japanese kana or kanji may consist of at most 30 words and numbers, where each kanji counts as one.
 
         The accuracy of coordinates returned by a forward geocoding request can be affected by how the addresses in the query are formatted. Learn more about address formatting best practices in the [Address geocoding format guide](https://docs.mapbox.com/help/troubleshooting/address-geocoding-format-guide/).
 
@@ -120,13 +120,14 @@ paths:
         description: "The feature you're trying to look up. This could be an address, a city name, etc.\
           \ The search text should be expressed as a URL-encoded UTF-8 string, and must not contain the\
           \ semicolon character (either raw or URL-encoded). Your search text, once decoded, must consist\
-          \ of at most 20 words and numbers separated by spacing and punctuation, and at most 256 characters.\n\
-          \n>Please Note: If no types parameter is set, or the `secondary_address` type is included in\
-          \ the types filter, searching for secondary addresses will be enabled. Secondary address queries\
-          \ are detected after a \"designator\" token (e.g. \"Apt\", \"Suite\", \"Unit\", \"#\") is followed\
-          \ by an identifier token (e.g. \"12B\", \"A\", \"103\"). If a parent address is known to have\
-          \ secondary addresses, we will first return known units within our data matching the provided\
-          \ identifier. If the identifier is not known in our data, the unit will be \"extrapolated\"\
+          \ of at most 20 words and numbers separated by spacing and punctuation, and at most 256 characters.\
+          \ Search text that contains Japanese kana or kanji may consist of at most 30 words and numbers,\
+          \ where each kanji counts as one.\n\n>Please Note: If no types parameter is set, or the `secondary_address`\
+          \ type is included in the types filter, searching for secondary addresses will be enabled. Secondary\
+          \ address queries are detected after a \"designator\" token (e.g. \"Apt\", \"Suite\", \"Unit\"\
+          , \"#\") is followed by an identifier token (e.g. \"12B\", \"A\", \"103\"). If a parent address\
+          \ is known to have secondary addresses, we will first return known units within our data matching\
+          \ the provided identifier. If the identifier is not known in our data, the unit will be \"extrapolated\"\
           , i.e. returned as typed with the same coordinate as the parent address.        \n\nEither `q`\
           \ or at least one structured input parameter (`address_line1`, `address_number`, `street`, `block`,\
           \ `place`, `region`, `postcode`, `locality`, `neighborhood`, `country`) must be provided.\n"
@@ -217,10 +218,15 @@ paths:
           When used as a structured input parameter (instead of a filter), you may also pass the full country name. When the ISO code is passed it acts as a hard filter; when a full name is passed it influences results but is not a hard filter.
           ### Japan Geocoding
 
-            The Geocoding API includes a robust Japan address and place search. To access the new, high-accuracy and high-coverage Japan search, you must set both the `language` and `country` parameters:
+            The Geocoding API includes a robust Japan address and place search. Forward geocoding queries for addresses in Japan may be answered by this search without any additional parameters. To request it explicitly for any forward or reverse query, set both the `language` and `country` parameters:
 
-            - `language=ja`
+            - `language=ja` (or `language=en`)
             - `country=jp`
+
+            When a forward query is answered by the Japan search without `language` being set, the response language follows the query: Japanese if the query contains kana or kanji, or if the `Accept-Language` header is `ja`, and English otherwise. Queries that set a `language` other than `ja` or `en`, or more than one language, are not answered by the Japan search. Neither are queries longer than 100 characters, or queries whose `types` contain only `country`, `district`, `postcode` and/or `secondary_address`. The Japan search does not have data for those types, so those queries are answered by the standard geocoder.
+            If `types` includes both types that the Japan search has data for and types that it does not (for example `address,postcode`), the Japan search is tried first with the types that it has data for. If it returns no results, the standard geocoder answers the request with all the requested types. Otherwise, if the Japan search returns no results, the response contains no features. If the Japan search is unavailable or cannot process a request, the standard geocoder answers it instead.
+
+            A `types` filter that includes `street` returns `block` features from the Japan search, because it does not have `street` features.
 
             Japan geocoding responses use the same geographic feature types as other countries to define a feature's context components (with the addition of a `block` component, where applicable). These feature types represent the following equivalents of a Japanese address structure:
 
@@ -684,9 +690,11 @@ x-mapbox-restrictions-and-limits: |
 
   Temporary results are not allowed to be cached, while Permanent results are allowed to be cached and stored indefinitely.
 
-  Using Permanent storage with the Geocoding API requires that you have a [valid credit card on file](https://console.mapbox.com/account/settings/billing) or an active [enterprise contract](https://www.mapbox.com/contact/sales).
-
   By default, the Geocoding API will use Temporary geocoding. To use Permanent geocoding, set the optional `permanent` parameter to `true`.
+
+  <Note title="Permanent geocoding is billed from the first request" theme="warning">
+    Permanent geocoding is billed separately from Temporary geocoding and is not included in the free tier. For details, see [Pricing](#pricing).
+  </Note>
 
   ### Language coverage
 
@@ -741,6 +749,8 @@ x-mapbox-pricing:
   description: |
     Usage of the Geocoding API is measured in **API requests**. Details about the number of requests included in the free tier and the cost per request beyond what is included in the free tier are available on the [pricing page](https://www.mapbox.com/pricing/#search). You may only use responses from the Geocoding API in conjunction with a Mapbox map.
 
+    Permanent geocoding requests (`permanent=true`) are billed at a different rate than Temporary geocoding requests and are not included in the free tier. Usage is billed in blocks of 1,000 requests, so a single Permanent request in a billing period results in a charge.
+
     ### Autocomplete and pricing
 
     The Geocoding API's `autocomplete` parameter is enabled by default. If you are using the API with `autocomplete` enabled, you will likely accumulate one API request per keystroke. For example, if you have autocomplete turned on and you set up your application to make a Geocoding API request every time a user types a character into a search bar, then a user typing "Cali" looking for "California" will be making _four Geocoding API requests_, one for each letter.
@@ -750,6 +760,8 @@ x-mapbox-pricing:
     ### Batch geocoding and pricing
 
     Batch geocoding allows you to have multiple geocoding queries in a single request. Each individual search in a batch geocoding request counts as one request. For example, a request that contains three searches would count as three requests and be billed as such. These three requests would be reflected on your [statistics graph](https://console.mapbox.com/account/statistics/) and your bill.
+
+    Each search is billed as a Temporary or Permanent geocoding request based on the batch request's `permanent` parameter.
 components:
   examples:
     ForwardGeocodeResult:
@@ -868,8 +880,8 @@ components:
       in: query
       required: false
       description: Specify whether you intend to store the results of the query (`true`) or not (`false`,
-        default). Permanent geocoding allows caching and storing results indefinitely. Requires a valid
-        credit card on file or an active enterprise contract.
+        default). Permanent geocoding allows caching and storing results indefinitely. Permanent requests
+        are billed separately from Temporary requests and are not included in the free tier.
       schema:
         type: boolean
         default: false
@@ -1744,7 +1756,7 @@ components:
         | `Stack "{input}" is not a known stack. Must be one of: …` | The `country` parameter must be a valid [ISO 3166 alpha 2](https://en.wikipedia.org/wiki/ISO_3166-1_alpha-2) country code. |
         | `Batch queries must include 50 queries or less` | Your batch geocode request cannot contain more than 50 queries. |
         | `Query too long {query length}/256 characters` | Your query cannot contain more than 256 characters. |
-        | `Query too long - {query tokens length}/20 tokens` | Your query cannot contain more than 20 word boundary-delimited strings (tokens). |
+        | `Query too long - {query tokens length}/{limit} tokens` | Your query cannot contain more than 20 word boundary-delimited strings (tokens), or more than 30 if it contains Japanese kana or kanji. |
         | `Proximity must be an array in the form [lon, lat]` | The `proximity` parameter must contain two comma-separated values. |
         | `Proximity lon value must be a number between -180 and 180` | Check the `proximity` parameter's longitude value. |
         | `Proximity lat value must be a number between -90 and 90` | Check the `proximity` parameter's latitude value. |

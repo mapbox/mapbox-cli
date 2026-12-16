@@ -20,6 +20,7 @@
 //! `create` and upload steps, the upload itself through
 //! `datasources_upload::send`.
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -33,7 +34,7 @@ use crate::datasources_upload::{
 };
 use crate::executor::{self, RunFlags};
 use crate::http::{self, Payload};
-use crate::output::{self, CliError, Mode};
+use crate::output::{self, style, CliError, Mode};
 use crate::remedy::{self, Remedy};
 use crate::spec::{Operation, ServiceSpec};
 use crate::wait;
@@ -169,7 +170,7 @@ pub fn command(tilesets: &ServiceSpec, db: &ServiceSpec) -> Option<Command> {
                     .value_name("ZOOM")
                     .value_parser(zoom())
                     .default_value(DEFAULT_MINZOOM.to_string())
-                    .help("The layer's lowest zoom"),
+                    .help("The layer's lowest zoom, 0 to 16"),
             )
             .arg(
                 Arg::new(MAXZOOM_ARG)
@@ -177,7 +178,7 @@ pub fn command(tilesets: &ServiceSpec, db: &ServiceSpec) -> Option<Command> {
                     .value_name("ZOOM")
                     .value_parser(zoom())
                     .default_value(DEFAULT_MAXZOOM.to_string())
-                    .help("The layer's highest zoom"),
+                    .help("The layer's highest zoom, 0 to 16"),
             )
             .arg(executor::dry_run_arg(DRY_RUN_HELP)),
     )
@@ -388,7 +389,7 @@ pub fn run(
     };
 
     let qualified = format!("{account}.{}", request.tileset);
-    output::progress(&format!("Checking tileset {qualified}."));
+    step(&format!("Checking tileset `{qualified}`."));
     let query = datasources_upload::with_token(token.current(), &extra);
     let recipe = tilesets_api.read_recipe(&query)?;
     check_room(recipe.as_ref(), &request, false, username)?;
@@ -396,6 +397,15 @@ pub fn run(
     let created = match (request.file, size) {
         (Some(path), Some(size)) => {
             create_datasource(&sender, &db_steps, &request, path, &create_url, &query)?;
+            // Ctrl-C ends the process without unwinding, so the way back has
+            // to be on screen before the upload starts.
+            output::progress(&style::dim_prose(
+                &format!(
+                    "If this is stopped, `{}` adds the datasource once it has data.",
+                    request.with_existing_datasource(username)
+                ),
+                style::enabled(std::io::stderr().is_terminal()),
+            ));
             let upload = Upload {
                 id: &request.datasource,
                 path,
@@ -441,8 +451,8 @@ pub fn run(
     }
     recipe["layers"][&request.layer] = layer_config;
 
-    output::progress(&format!(
-        "Adding layer {} to tileset {qualified}.",
+    step(&format!(
+        "Adding layer `{}` to tileset `{qualified}`.",
         request.layer
     ));
     let query = datasources_upload::with_token(token.current(), &extra);
@@ -459,11 +469,24 @@ pub fn run(
     } else {
         format!(" from datasource `{}`", request.datasource)
     };
+    let color = output::result_in_color();
     let text = format!(
-        "Added layer `{}` to tileset `{qualified}`{created_note}. It isn't published: Data \
-         Workbench shows it now, and `mapbox tilesets publish {}` publishes it.",
-        request.layer,
-        remedy::shell_quoted(request.tileset)
+        "{}\n{}",
+        style::code_spans(
+            &format!(
+                "Added layer `{}` to tileset `{qualified}`{created_note}.",
+                request.layer
+            ),
+            color
+        ),
+        style::dim_prose(
+            &format!(
+                "It isn't published: Data Workbench shows it now, and `mapbox tilesets publish \
+                 {}` publishes it.",
+                remedy::shell_quoted(request.tileset)
+            ),
+            color
+        ),
     );
     output::emit(
         mode,
@@ -556,9 +579,9 @@ fn create_datasource(
     )?;
     match created.status {
         200..=299 => {
-            output::progress(&match display_name(path) {
-                Some(name) => format!("Created datasource {} ({name}).", request.datasource),
-                None => format!("Created datasource {}.", request.datasource),
+            step(&match display_name(path) {
+                Some(name) => format!("Created datasource `{}` ({name}).", request.datasource),
+                None => format!("Created datasource `{}`.", request.datasource),
             });
             Ok(())
         }
@@ -619,6 +642,14 @@ fn ensure_datasource_exists(
         }
     }
     Err(err)
+}
+
+/// A step on stderr, its ids in the accent where stderr is a terminal.
+fn step(message: &str) {
+    output::progress(&style::code_spans(
+        message,
+        style::enabled(std::io::stderr().is_terminal()),
+    ));
 }
 
 /// An error after the datasource was created: says that it was, and how to

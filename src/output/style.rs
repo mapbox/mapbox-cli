@@ -148,10 +148,20 @@ pub fn paint(text: &str, style: &str, on: bool) -> String {
 /// reader copies stands out from the advice around it. The backticks stay:
 /// the text must mean the same thing with the color stripped.
 pub fn dim_prose(text: &str, on: bool) -> String {
+    spans_in_accent(text, &muted(), on)
+}
+
+/// `text` with its `code spans` in the accent and the rest as it was, for a
+/// line whose prose should read normally.
+pub fn code_spans(text: &str, on: bool) -> String {
+    spans_in_accent(text, "", on)
+}
+
+fn spans_in_accent(text: &str, prose: &str, on: bool) -> String {
     if !on {
         return text.to_string();
     }
-    let (accent, muted) = (accent(), muted());
+    let (accent, muted) = (accent(), prose);
     let parts: Vec<&str> = text.split('`').collect();
     let mut out = String::new();
     for (index, part) in parts.iter().enumerate() {
@@ -161,11 +171,11 @@ pub fn dim_prose(text: &str, on: bool) -> String {
         // the text.
         let unpaired = index == parts.len() - 1 && index % 2 == 1;
         if unpaired {
-            out.push_str(&paint(&format!("`{part}"), &muted, true));
+            out.push_str(&paint(&format!("`{part}"), muted, true));
         } else if index % 2 == 1 {
             out.push_str(&paint(&format!("`{part}`"), &accent, true));
         } else if !part.is_empty() {
-            out.push_str(&paint(part, &muted, true));
+            out.push_str(&paint(part, muted, true));
         }
     }
     out
@@ -237,6 +247,18 @@ mod tests {
         );
         assert_eq!(strip(&colored), tip);
         assert_eq!(dim_prose(tip, false), tip);
+    }
+
+    #[test]
+    fn code_spans_leave_the_prose_alone() {
+        let line = "Checking tileset `user.trees`.";
+        let colored = code_spans(line, true);
+        assert!(
+            colored.starts_with(&format!("Checking tileset {}`user.trees`{RESET}", accent())),
+            "{colored:?}"
+        );
+        assert_eq!(strip(&colored), line);
+        assert_eq!(code_spans(line, false), line);
     }
 
     #[test]

@@ -4486,19 +4486,21 @@ goes to stderr, one line per step; these lines were taken again against a
 local server once the first and last steps got one:
 
 ```text
-Checking tileset user.ncgmu3ygqypw.
-Created datasource 2r745pvkzu6brs1lo4sl (cli-add-layer-points).
+Checking tileset `user.ncgmu3ygqypw`.
+Created datasource `2r745pvkzu6brs1lo4sl` (cli-add-layer-points).
+If this is stopped, `mapbox tilesets add-layer ncgmu3ygqypw --datasource 2r745pvkzu6brs1lo4sl --username user` adds the datasource once it has data.
 Uploading cli-add-layer-points.geojson (0.0 MiB)
 Waiting up to 30m for upload 204256c9-d9f3-4c12-80fd-019e7d346d76. Stopping the wait leaves it running.
      0s  · committed
      5s  ✓ completed
-Adding layer 2r745pvkzu6brs1lo4sl to tileset user.ncgmu3ygqypw.
+Adding layer `2r745pvkzu6brs1lo4sl` to tileset `user.ncgmu3ygqypw`.
 ```
 
-With `-o text`, stdout is one line:
+With `-o text`, stdout is two lines:
 
 ```text
-Added layer `2r745pvkzu6brs1lo4sl` to tileset `user.ncgmu3ygqypw` from new datasource `2r745pvkzu6brs1lo4sl`. It isn't published: Data Workbench shows it now, and `mapbox tilesets publish ncgmu3ygqypw` publishes it.
+Added layer `2r745pvkzu6brs1lo4sl` to tileset `user.ncgmu3ygqypw` from new datasource `2r745pvkzu6brs1lo4sl`.
+It isn't published: Data Workbench shows it now, and `mapbox tilesets publish ncgmu3ygqypw` publishes it.
 ```
 
 With `-o json`, the stored recipe and its preview version, as

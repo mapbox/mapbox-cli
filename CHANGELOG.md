@@ -35,6 +35,8 @@ that may never merge. They are not releases and are not listed here.
   `layer_exists`, `too_many_layers` and `datasource_exists`. The first two
   are checked again after an upload; failing then leaves the new datasource,
   and the error says how to finish.
+- `--schema` describes `--limit` of `commands search` and `history list` as
+  `"type": "integer"` rather than `"string"`, since that is what they accept.
 
 ## 2.0.0 - 2026-12-14
 

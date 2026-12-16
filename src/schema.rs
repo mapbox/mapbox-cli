@@ -1019,6 +1019,27 @@ fn long_about(cmd: &Command) -> Option<String> {
     cmd.get_long_about().map(ToString::to_string)
 }
 
+/// Whether clap parses the argument's value as an integer, so that a
+/// hand-written `--limit` is described the way a spec's integer is.
+fn parses_an_integer(arg: &Arg) -> bool {
+    use std::any::TypeId;
+    let parsed = arg.get_value_parser().type_id();
+    [
+        TypeId::of::<u8>(),
+        TypeId::of::<u16>(),
+        TypeId::of::<u32>(),
+        TypeId::of::<u64>(),
+        TypeId::of::<usize>(),
+        TypeId::of::<i8>(),
+        TypeId::of::<i16>(),
+        TypeId::of::<i32>(),
+        TypeId::of::<i64>(),
+        TypeId::of::<isize>(),
+    ]
+    .iter()
+    .any(|integer| parsed == *integer)
+}
+
 /// An argument clap owns outright: the globals, and anything a hand-written
 /// command declares.
 fn clap_argument(arg: &Arg) -> Argument {
@@ -1040,7 +1061,13 @@ fn clap_argument(arg: &Arg) -> Argument {
         flag: long.map(|long| format!("--{long}")),
         short: arg.get_short().map(|short| format!("-{short}")),
         required: arg.is_required_set(),
-        value_type: if is_flag { "boolean" } else { "string" },
+        value_type: if is_flag {
+            "boolean"
+        } else if parses_an_integer(arg) {
+            "integer"
+        } else {
+            "string"
+        },
         // A flag takes no value, so it has none to accept — whatever its
         // parser would say about one. `--yes` and `--debug` read their
         // environment variables through `FalseyValueParser`, whose twelve

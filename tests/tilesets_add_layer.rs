@@ -133,11 +133,11 @@ fn the_result_is_the_only_thing_on_stdout() {
 
     let progress = stderr(&out);
     assert!(
-        progress.contains("Checking tileset user.project."),
+        progress.contains("Checking tileset `user.project`."),
         "{progress}"
     );
     assert!(
-        progress.contains("Adding layer cafes to tileset user.project."),
+        progress.contains("Adding layer `cafes` to tileset `user.project`."),
         "{progress}"
     );
     assert!(!progress.contains("Created datasource"), "{progress}");
@@ -193,10 +193,12 @@ fn each_step_of_an_upload_is_reported_on_stderr() {
     let progress = stderr(&out);
     assert!(out.status.success(), "{progress}");
     let steps = [
-        "Checking tileset user.project.",
-        "Created datasource cafes-data (cafes).",
+        "Checking tileset `user.project`.",
+        "Created datasource `cafes-data` (cafes).",
+        "If this is stopped, `mapbox tilesets add-layer project --datasource cafes-data \
+         --username user` adds the datasource once it has data.",
         "Uploading ",
-        "Adding layer cafes-data to tileset user.project.",
+        "Adding layer `cafes-data` to tileset `user.project`.",
     ];
     let mut from = 0;
     for step in steps {

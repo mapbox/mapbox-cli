@@ -31,7 +31,7 @@ pub const WAIT_TIMEOUT_ARG: &str = "wait-timeout";
 /// The error code for a wait that ran out of time.
 pub const TIMED_OUT: &str = "wait_timeout";
 
-const DEFAULT_LIMIT: Duration = Duration::from_secs(30 * 60);
+pub(crate) const DEFAULT_LIMIT: Duration = Duration::from_secs(30 * 60);
 const LONGEST_LIMIT_SECONDS: f64 = 86_400.0;
 const FIRST_DELAY: Duration = Duration::from_secs(5);
 const LONGEST_DELAY: Duration = Duration::from_secs(60);
@@ -334,6 +334,20 @@ impl Follow<'_> {
         delay: Option<Duration>,
         check: impl FnMut(Duration) -> Check,
     ) -> Result<Value> {
+        let state = self.wait(clock, first, delay, check)?;
+        self.print(&state)?;
+        Ok(state)
+    }
+
+    /// [`Follow::run`] without printing the final state, for a command that
+    /// goes on to do more and has a result of its own.
+    pub fn wait(
+        &self,
+        clock: &dyn Clock,
+        first: &Value,
+        delay: Option<Duration>,
+        check: impl FnMut(Duration) -> Check,
+    ) -> Result<Value> {
         let color = style::enabled(std::io::stderr().is_terminal());
         // Without a stage to show, the command's own answer may still say
         // something a person should see, such as how a publish is billed.
@@ -400,25 +414,6 @@ impl Follow<'_> {
                 let summary = (self.summary)(&state).unwrap_or_else(|| "done".into());
                 let at = clock.now().saturating_duration_since(started);
                 output::progress(&timeline_line(at, step, &summary, color));
-                // Sets the result apart from the progress above it.
-                output::progress("");
-                if self.mode.is_json() {
-                    output::emit_value(self.mode, &state, None, Some(self.service), None)?;
-                } else {
-                    let (shown, left_out) = glance(&state);
-                    let note = (!left_out.is_empty()).then(|| {
-                        let names: Vec<String> =
-                            left_out.iter().map(|key| format!("`{key}`")).collect();
-                        format!("Left out above: {}.", names.join(", "))
-                    });
-                    output::emit_value(
-                        self.mode,
-                        &shown,
-                        None,
-                        Some(self.service),
-                        note.as_deref(),
-                    )?;
-                }
                 Ok(state)
             }
             Outcome::TimedOut => {
@@ -426,6 +421,10 @@ impl Follow<'_> {
             }
             Outcome::GaveUp(error) => Err(self.gave_up(error)),
         }
+    }
+
+    fn print(&self, state: &Value) -> Result<()> {
+        print_final(self.mode, self.service, state)
     }
 
     fn timed_out(&self, last: Option<String>) -> anyhow::Error {
@@ -499,6 +498,21 @@ impl Follow<'_> {
             },
         }
     }
+}
+
+/// How [`Follow::run`] prints the state a wait ended on.
+pub fn print_final(mode: Mode, service: &str, state: &Value) -> Result<()> {
+    // Sets the result apart from the progress above it.
+    output::progress("");
+    if mode.is_json() {
+        return output::emit_value(mode, state, None, Some(service), None);
+    }
+    let (shown, left_out) = glance(state);
+    let note = (!left_out.is_empty()).then(|| {
+        let names: Vec<String> = left_out.iter().map(|key| format!("`{key}`")).collect();
+        format!("Left out above: {}.", names.join(", "))
+    });
+    output::emit_value(mode, &shown, None, Some(service), note.as_deref())
 }
 
 /// `30m`, `2h`, `90s`, `2.5s`.

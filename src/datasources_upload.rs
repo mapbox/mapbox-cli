@@ -50,17 +50,19 @@ const OPERATION_PARAM: &str = "operation";
 /// What running an upload again would do, should the first have been
 /// committed. `append` is the API's default.
 #[derive(Clone, Copy)]
-enum UploadOperation {
+pub(crate) enum UploadOperation {
     Append,
     Overwrite,
 }
 
 const ACCESS_TOKEN: &str = "access_token";
 
+const OCTET_STREAM: &str = "application/octet-stream";
+
 /// Sends every request to this base URL instead of the spec's, so
 /// `tests/datasources_upload.rs` can run the command against a loopback
 /// server. A production build ignores it, see `http::url_override`.
-const BASE_URL_ENV: &str = "MAPBOX_INTERNAL_DATASOURCES_URL";
+pub(crate) const BASE_URL_ENV: &str = "MAPBOX_INTERNAL_DATASOURCES_URL";
 
 /// A 2xx answer that isn't an upload's state.
 const UNEXPECTED_RESPONSE: &str = "unexpected_response";
@@ -79,18 +81,18 @@ const MAX_FILE_SIZE_MIB: u64 = 300;
 const SLOWEST_UPLINK_BYTES_PER_SECOND: u64 = 125_000;
 
 /// The spec operations an upload sends, by their `x-mapbox-cli-command`.
-struct Steps<'a> {
-    get: &'a Operation,
-    create: &'a Operation,
-    start: &'a Operation,
-    status: &'a Operation,
+pub(crate) struct Steps<'a> {
+    pub get: &'a Operation,
+    pub create: &'a Operation,
+    pub start: &'a Operation,
+    pub status: &'a Operation,
 }
 
 impl<'a> Steps<'a> {
     /// `None` if the spec lost one of them, which leaves `upload` out of the
     /// command tree instead of failing every command at startup.
     /// `the_bundled_spec_has_every_step` fails CI first.
-    fn of(svc: &'a ServiceSpec) -> Option<Self> {
+    pub(crate) fn of(svc: &'a ServiceSpec) -> Option<Self> {
         let find = |name: &str| {
             svc.operations
                 .iter()
@@ -177,7 +179,7 @@ pub struct Token<'a> {
 }
 
 impl Token<'_> {
-    fn current(&mut self) -> Option<&str> {
+    pub(crate) fn current(&mut self) -> Option<&str> {
         if let Some(fresh) = self.refresh.and_then(|refresh| refresh()) {
             self.token = Some(fresh);
         }
@@ -185,7 +187,7 @@ impl Token<'_> {
     }
 }
 
-fn with_token(token: Option<&str>, extra: &[(String, String)]) -> Vec<(String, String)> {
+pub(crate) fn with_token(token: Option<&str>, extra: &[(String, String)]) -> Vec<(String, String)> {
     token
         .map(|t| (ACCESS_TOKEN.to_string(), t.to_string()))
         .into_iter()
@@ -216,31 +218,14 @@ pub fn run(
         .get_one::<PathBuf>(FILE_ARG)
         .expect("the file is required");
 
-    let size = file_size(path)?;
-    if size > MAX_FILE_SIZE_MIB * MIB {
-        return Err(CliError::new(
-            FILE_TOO_LARGE,
-            format!(
-                "`{}` is {}, over the {MAX_FILE_SIZE_MIB} MiB a datasource upload takes",
-                path.display(),
-                mebibytes(size)
-            ),
-        )
-        .with_remedy(Remedy::default().with_fix(&format!(
-            "Nothing was sent. Split it between features into files of up to \
-             {MAX_FILE_SIZE_MIB} MiB, compressing each on its own, and upload each one: \
-             `append`, the default operation, adds each to the branch, and \
-             `--operation overwrite` on the first replaces the data."
-        )))
-        .into());
-    }
+    let size = uploadable_size(path)?;
 
     let datasource_url = executor::operation_url(steps.get, username, &[(ID_ARG, id)])?;
     let create_url = executor::operation_url(steps.create, username, &[(ID_ARG, id)])?;
     let upload_url = executor::operation_url(steps.start, username, &[(ID_ARG, id)])?;
 
     let extra = executor::extra_query_from_env();
-    let mut upload_params = vec![(TYPE_PARAM.to_string(), SINGLEPART.to_string())];
+    let mut upload_params = singlepart();
     for param in steps.flag_params() {
         if let Some(value) = matches.get_one::<String>(&param.arg_name) {
             upload_params.push((param.name.clone(), value.clone()));
@@ -283,12 +268,102 @@ pub fn run(
     let query = with_token(token.current(), &extra);
     sender.ensure_datasource(&steps, id, &datasource_url, &create_url, &query)?;
 
+    let upload = Upload {
+        id,
+        path,
+        size,
+        params: upload_params,
+        operation,
+        limit: wait::requested(matches, wait::Default::Wait),
+    };
+    match send(&sender, &steps, &upload, &mut token, &extra, mode, clock)? {
+        Sent::Answered(state) => output::emit_value(mode, &state, None, Some(SERVICE), None),
+        Sent::Waited(state) => {
+            wait::print_final(mode, SERVICE, &state)?;
+            failure(&state, Some(id), username).map_or(Ok(()), Err)
+        }
+    }
+}
+
+/// The start step's query for a singlepart upload, before `--operation` and
+/// `--branch`.
+pub(crate) fn singlepart() -> Vec<(String, String)> {
+    vec![(TYPE_PARAM.to_string(), SINGLEPART.to_string())]
+}
+
+/// The file's size, refusing one this can't upload before anything is sent.
+pub(crate) fn uploadable_size(path: &Path) -> Result<u64> {
+    let size = file_size(path)?;
+    if size > MAX_FILE_SIZE_MIB * MIB {
+        return Err(CliError::new(
+            FILE_TOO_LARGE,
+            format!(
+                "`{}` is {}, over the {MAX_FILE_SIZE_MIB} MiB a datasource upload takes",
+                path.display(),
+                mebibytes(size)
+            ),
+        )
+        .with_remedy(Remedy::default().with_fix(&format!(
+            "Nothing was sent. Split it between features into files of up to \
+             {MAX_FILE_SIZE_MIB} MiB, compressing each on its own, and upload each one: \
+             `append`, the default operation, adds each to the branch, and \
+             `--operation overwrite` on the first replaces the data."
+        )))
+        .into());
+    }
+    Ok(size)
+}
+
+/// One upload to a datasource that exists.
+pub(crate) struct Upload<'a> {
+    pub id: &'a str,
+    pub path: &'a Path,
+    /// From [`uploadable_size`].
+    pub size: u64,
+    /// The start step's query, from [`singlepart`].
+    pub params: Vec<(String, String)>,
+    pub operation: UploadOperation,
+    /// How long to wait for the ingestion, or `None` not to.
+    pub limit: Option<Duration>,
+}
+
+/// How [`send`] ended, short of an error.
+pub(crate) enum Sent {
+    /// Not waited on: the upload's state as the API answered it.
+    Answered(Value),
+    /// Waited on until the API was done. May be a `failed` or `retry` that
+    /// [`failure`] turns into an error, once the state has been printed.
+    Waited(Value),
+}
+
+/// Sends the file and, given a limit, waits for its ingestion. Prints
+/// progress, and leaves the result to the caller.
+pub(crate) fn send(
+    sender: &Sender<'_>,
+    steps: &Steps<'_>,
+    upload: &Upload<'_>,
+    token: &mut Token<'_>,
+    extra: &[(String, String)],
+    mode: Mode,
+    clock: &dyn wait::Clock,
+) -> Result<Sent> {
+    let Upload {
+        id,
+        path,
+        size,
+        operation,
+        ..
+    } = *upload;
+    let (flags, matches, username) = (sender.flags, sender.matches, sender.username);
+    let client = sender.client;
+    let upload_url = executor::operation_url(steps.start, username, &[(ID_ARG, id)])?;
+
     output::progress(&format!(
         "Uploading {} ({})",
         path.display(),
         mebibytes(size)
     ));
-    let upload_query = [with_token(token.current(), &extra), upload_params].concat();
+    let upload_query = [with_token(token.current(), extra), upload.params.clone()].concat();
     let sent = Arc::new(AtomicU64::new(0));
     let body = file_body(path, size, Arc::clone(&sent))?;
     let meter = Meter::start(Arc::clone(&sent), size);
@@ -296,7 +371,7 @@ pub fn run(
         "POST",
         &upload_url,
         &upload_query,
-        Some(body),
+        Some((body, OCTET_STREAM)),
         upload_budget(flags.timeout, size),
     );
     drop(meter);
@@ -351,7 +426,7 @@ pub fn run(
         return Err(accepted_unreadable(err.into(), id));
     };
     let upload_id = upload_id.as_str();
-    let upload = format!("Upload {upload_id}");
+    let named = format!("Upload {upload_id}");
     let status_action = status_command(id, upload_id, username);
 
     if let Some(err) = failure(&state, Some(id), username) {
@@ -374,7 +449,7 @@ pub fn run(
         .with_remedy(
             Remedy::default()
                 .with_fix(&format!(
-                    "{upload} was committed with the first {size} bytes. If the file was still \
+                    "{named} was committed with the first {size} bytes. If the file was still \
                      being written, its last record may be cut off."
                 ))
                 .with_action(status_action),
@@ -382,23 +457,22 @@ pub fn run(
         .into());
     }
 
-    let limit = wait::requested(matches, wait::Default::Wait);
-    let (Some(limit), Some(_)) = (limit, status_action.as_ref()) else {
-        return output::emit_value(mode, &state, None, Some(SERVICE), None);
+    let (Some(limit), Some(_)) = (upload.limit, status_action.as_ref()) else {
+        return Ok(Sent::Answered(state));
     };
     if wait::upload_done(&state) {
-        return output::emit_value(mode, &state, None, Some(SERVICE), None);
+        return Ok(Sent::Answered(state));
     }
 
     let request = executor::StatusRequest {
-        client: &client,
+        client,
         method: reqwest::Method::GET,
         url: executor::operation_url(
             steps.status,
             username,
             &[(ID_ARG, id), ("uploadId", upload_id)],
         )?,
-        query: extra,
+        query: extra.to_vec(),
         headers: vec![],
         referer: flags.referer,
         budget: http::budget(flags.timeout, Payload::Bounded),
@@ -415,8 +489,9 @@ pub fn run(
         failed: |state| failure(state, None, None).is_some(),
         debug: flags.debug,
     };
+    let auth_fix = sender.auth_fix;
     let delay = wait::server_delay(Some(&state), None);
-    let state = follow.run(clock, &state, delay, |remaining| {
+    let state = follow.wait(clock, &state, delay, |remaining| {
         let remedy =
             |status, text: &str| remedy::for_http(status, steps.status, matches, username, text);
         // A refresh can take a request of its own. Its time comes off what is
@@ -434,7 +509,7 @@ pub fn run(
             Err(check) => check,
         }
     })?;
-    failure(&state, Some(id), username).map_or(Ok(()), Err)
+    Ok(Sent::Waited(state))
 }
 
 /// `username` is spelled out because it may have been typed rather than
@@ -759,12 +834,12 @@ fn unreadable(path: &Path, why: &str) -> anyhow::Error {
     .into()
 }
 
-fn mebibytes(bytes: u64) -> String {
+pub(crate) fn mebibytes(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / MIB as f64)
 }
 
 /// `svc` with every request sent to `base_url` instead.
-fn pointed_at(svc: &ServiceSpec, base_url: &str) -> ServiceSpec {
+pub(crate) fn pointed_at(svc: &ServiceSpec, base_url: &str) -> ServiceSpec {
     let mut svc = svc.clone();
     for op in &mut svc.operations {
         op.base_url = base_url.to_string();
@@ -773,24 +848,24 @@ fn pointed_at(svc: &ServiceSpec, base_url: &str) -> ServiceSpec {
 }
 
 /// One request's answer, read whole: every one an upload gets is small.
-struct Answer {
-    status: u16,
-    request_id: Option<String>,
-    text: String,
+pub(crate) struct Answer {
+    pub status: u16,
+    pub request_id: Option<String>,
+    pub text: String,
 }
 
 impl Answer {
-    fn is_success(&self) -> bool {
+    pub(crate) fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }
 }
 
-struct Sender<'a> {
-    client: &'a Client,
-    flags: RunFlags,
-    matches: &'a ArgMatches,
-    username: Option<&'a str>,
-    auth_fix: &'a dyn Fn(anyhow::Error) -> anyhow::Error,
+pub(crate) struct Sender<'a> {
+    pub client: &'a Client,
+    pub flags: RunFlags,
+    pub matches: &'a ArgMatches,
+    pub username: Option<&'a str>,
+    pub auth_fix: &'a dyn Fn(anyhow::Error) -> anyhow::Error,
 }
 
 impl Sender<'_> {
@@ -834,16 +909,17 @@ impl Sender<'_> {
         }
     }
 
-    fn budget(&self, payload: Payload) -> Duration {
+    pub(crate) fn budget(&self, payload: Payload) -> Duration {
         http::budget(self.flags.timeout, payload)
     }
 
-    fn exchange(
+    /// `body` comes with its content type.
+    pub(crate) fn exchange(
         &self,
         method: &str,
         url: &str,
         query: &[(String, String)],
-        body: Option<Body>,
+        body: Option<(Body, &str)>,
         timeout: Duration,
     ) -> Result<Answer> {
         if self.flags.debug {
@@ -851,13 +927,14 @@ impl Sender<'_> {
         }
         let mut request: RequestBuilder = match method {
             "GET" => self.client.get(url),
+            "PUT" => self.client.put(url),
             _ => self.client.post(url),
         }
         .query(query)
         .timeout(timeout);
-        if let Some(body) = body {
+        if let Some((body, content_type)) = body {
             request = request
-                .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                .header(reqwest::header::CONTENT_TYPE, content_type)
                 .body(body);
         }
 
@@ -880,7 +957,7 @@ impl Sender<'_> {
         })
     }
 
-    fn failure(&self, op: &Operation, answer: &Answer) -> anyhow::Error {
+    pub(crate) fn failure(&self, op: &Operation, answer: &Answer) -> anyhow::Error {
         (self.auth_fix)(
             CliError::http(answer.status, &answer.text)
                 .with_request_id(answer.request_id.clone())
@@ -902,7 +979,8 @@ impl Sender<'_> {
     }
 }
 
-struct Planned {
+/// A request a dry run lists.
+pub(crate) struct Planned {
     method: &'static str,
     url: String,
     query: Vec<(String, String)>,
@@ -911,7 +989,7 @@ struct Planned {
 }
 
 impl Planned {
-    fn new(method: &'static str, url: &str, query: &[(String, String)]) -> Self {
+    pub(crate) fn new(method: &'static str, url: &str, query: &[(String, String)]) -> Self {
         Planned {
             method,
             url: url.to_string(),
@@ -921,24 +999,21 @@ impl Planned {
         }
     }
 
-    fn note(mut self, note: &str) -> Self {
+    pub(crate) fn note(mut self, note: &str) -> Self {
         self.note = Some(note.to_string());
         self
     }
 
-    fn file(mut self, bytes: u64) -> Self {
+    pub(crate) fn file(mut self, bytes: u64) -> Self {
         self.note = Some(format!("the whole file, {bytes} bytes"));
         self.bytes = Some(bytes);
         self
     }
 }
 
-fn describe(mode: Mode, path: &Path, size: u64, planned: &[Planned]) -> Result<()> {
-    let mut text = format!(
-        "Dry run — nothing was sent.\n{} ({}):",
-        path.display(),
-        mebibytes(size)
-    );
+/// One line per request, the token redacted.
+pub(crate) fn planned_lines(planned: &[Planned]) -> String {
+    let mut text = String::new();
     for request in planned {
         text.push_str(&format!(
             "\n{} {}",
@@ -949,8 +1024,12 @@ fn describe(mode: Mode, path: &Path, size: u64, planned: &[Planned]) -> Result<(
             text.push_str(&format!("  ({note})"));
         }
     }
+    text
+}
 
-    let requests: Vec<Value> = planned
+/// The `requests` of a dry run's JSON, the token redacted.
+pub(crate) fn planned_json(planned: &[Planned]) -> Vec<Value> {
+    planned
         .iter()
         .map(|request| {
             let query: serde_json::Map<String, Value> = request
@@ -973,8 +1052,16 @@ fn describe(mode: Mode, path: &Path, size: u64, planned: &[Planned]) -> Result<(
             }
             entry
         })
-        .collect();
+        .collect()
+}
 
+fn describe(mode: Mode, path: &Path, size: u64, planned: &[Planned]) -> Result<()> {
+    let text = format!(
+        "Dry run — nothing was sent.\n{} ({}):{}",
+        path.display(),
+        mebibytes(size),
+        planned_lines(planned)
+    );
     output::emit(
         mode,
         &text,
@@ -983,13 +1070,13 @@ fn describe(mode: Mode, path: &Path, size: u64, planned: &[Planned]) -> Result<(
             "command": format!("{SERVICE} {GROUP} {COMMAND}"),
             "file": path.display().to_string(),
             "bytes": size,
-            "requests": requests,
+            "requests": planned_json(planned),
         }),
     )
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::thread::JoinHandle;
@@ -1012,10 +1099,10 @@ mod tests {
         super::pointed_at(&bundled(), base_url)
     }
 
-    struct Seen {
-        line: String,
-        head: String,
-        body: Vec<u8>,
+    pub(crate) struct Seen {
+        pub line: String,
+        pub head: String,
+        pub body: Vec<u8>,
     }
 
     /// In place of a status: close the connection without answering.
@@ -1028,7 +1115,7 @@ mod tests {
     /// Answers one request per connection with each response in turn, and
     /// returns what it was sent. `Connection: close` keeps it to one request
     /// a connection, so the order it accepts them in is the order they came.
-    fn serve(responses: Vec<(&'static str, String)>) -> (JoinHandle<Vec<Seen>>, String) {
+    pub(crate) fn serve(responses: Vec<(&'static str, String)>) -> (JoinHandle<Vec<Seen>>, String) {
         serve_with(responses, |_| {})
     }
 

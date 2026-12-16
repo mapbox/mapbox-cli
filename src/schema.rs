@@ -183,9 +183,9 @@ pub(crate) struct Argument {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) conflicts_with: Vec<String>,
     /// The group of arguments — this one included — of which the request
-    /// needs exactly one. Present instead of `required` where a body may
-    /// arrive as either `--data` or `--file`: neither is required on its
-    /// own, and giving both is an error.
+    /// needs at least one, present instead of `required`. Where a body may
+    /// arrive as either `--data` or `--file`, neither is required on its own,
+    /// and `conflicts_with` says giving both is an error.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) required_one_of: Vec<String>,
     /// The URL placeholder this argument's value is substituted into, where
@@ -276,6 +276,13 @@ pub fn requested(app: &Command, argv: Vec<OsString>) -> Option<ArgMatches> {
 /// Used only to read a target out of the line. Never to run anything — the
 /// requirements it drops are the ones that keep a real invocation honest.
 fn relaxed(cmd: Command) -> Command {
+    let groups: Vec<String> = cmd
+        .get_groups()
+        .map(|group| group.get_id().to_string())
+        .collect();
+    let cmd = groups.iter().fold(cmd, |cmd, id| {
+        cmd.mut_group(id, |group| group.required(false))
+    });
     cmd.arg_required_else_help(false)
         .subcommand_required(false)
         .mut_args(|arg| arg.required(false))
@@ -448,6 +455,18 @@ fn commands(app: &Command, specs: &[ServiceSpec], path: &[String]) -> Vec<Comman
                     out.extend(builtin_command_in(app, &svc.name, &path));
                 }
             }
+        }
+        if svc.name == crate::tilesets_add_layer::SERVICE
+            && wanted_path.len() <= 1
+            && wanted_path
+                .first()
+                .is_none_or(|want| want == crate::tilesets_add_layer::COMMAND)
+        {
+            out.extend(builtin_command_in(
+                app,
+                &svc.name,
+                &[crate::tilesets_add_layer::COMMAND],
+            ));
         }
     }
 
@@ -940,10 +959,22 @@ fn builtin_entry(group: &str, name: &str, cmd: &Command) -> CommandEntry {
 /// What a hand-written command declares for itself — the globals belong to
 /// `global_options`, and clap's own `help` is not part of anyone's surface.
 fn own_arguments(cmd: &Command) -> Vec<Argument> {
-    cmd.get_arguments()
+    let mut arguments: Vec<Argument> = cmd
+        .get_arguments()
         .filter(|arg| !arg.is_global_set() && arg.get_id() != "help")
         .map(clap_argument)
-        .collect()
+        .collect();
+    // A required group, such as `tilesets add-layer`'s `--file` and
+    // `--datasource`, puts the obligation on the group.
+    for group in cmd.get_groups().filter(|group| group.is_required_set()) {
+        let names: Vec<String> = group.get_args().map(|id| id.to_string()).collect();
+        for argument in &mut arguments {
+            if names.contains(&argument.name) {
+                argument.required_one_of = names.clone();
+            }
+        }
+    }
+    arguments
 }
 
 /// A hand-written command that is a leaf: it declares its own arguments and
@@ -988,6 +1019,27 @@ fn long_about(cmd: &Command) -> Option<String> {
     cmd.get_long_about().map(ToString::to_string)
 }
 
+/// Whether clap parses the argument's value as an integer, so that a
+/// hand-written `--limit` is described the way a spec's integer is.
+fn parses_an_integer(arg: &Arg) -> bool {
+    use std::any::TypeId;
+    let parsed = arg.get_value_parser().type_id();
+    [
+        TypeId::of::<u8>(),
+        TypeId::of::<u16>(),
+        TypeId::of::<u32>(),
+        TypeId::of::<u64>(),
+        TypeId::of::<usize>(),
+        TypeId::of::<i8>(),
+        TypeId::of::<i16>(),
+        TypeId::of::<i32>(),
+        TypeId::of::<i64>(),
+        TypeId::of::<isize>(),
+    ]
+    .iter()
+    .any(|integer| parsed == *integer)
+}
+
 /// An argument clap owns outright: the globals, and anything a hand-written
 /// command declares.
 fn clap_argument(arg: &Arg) -> Argument {
@@ -1009,7 +1061,13 @@ fn clap_argument(arg: &Arg) -> Argument {
         flag: long.map(|long| format!("--{long}")),
         short: arg.get_short().map(|short| format!("-{short}")),
         required: arg.is_required_set(),
-        value_type: if is_flag { "boolean" } else { "string" },
+        value_type: if is_flag {
+            "boolean"
+        } else if parses_an_integer(arg) {
+            "integer"
+        } else {
+            "string"
+        },
         // A flag takes no value, so it has none to accept — whatever its
         // parser would say about one. `--yes` and `--debug` read their
         // environment variables through `FalseyValueParser`, whose twelve

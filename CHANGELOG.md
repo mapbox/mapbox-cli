@@ -24,9 +24,6 @@ that may never merge. They are not releases and are not listed here.
 
 ## 2.1.1 - 2026-12-17
 
-- 2.1.0 was never released: its `v2.1.0` tag points at a commit that
-  still says 2.0.0, and tags can't be moved. 2.1.1 is what 2.1.0 was
-  meant to be, with the changes below.
 - `geocoder forward`, `geocoder reverse` and `geocoder batch --help` now say
   that `--permanent` requests are billed separately and aren't in the free
   tier. `geocoder forward --help` also gives the 30-word limit for Japanese

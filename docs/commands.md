@@ -1504,7 +1504,7 @@ See [Waiting on the server](#waiting-on-the-server).
 
 The upload has 15 minutes, or longer for a file over about 110 MB: its
 size at 1 Mbit/s. Each part of a multipart upload gets the time the parts
-in flight together need at that rate, since they share the connection. The
+in flight together need at that rate, since they share the bandwidth. The
 other requests have 60 seconds. `--timeout` sets all of them.
 
 A login's token is refreshed during a long upload when it is about to
@@ -1549,14 +1549,18 @@ datasource was created if it was:
 ```text
 Created datasource earthquakes.
 Uploading earthquakes.geojson (0.3 MiB)
+Uploaded 0.3 MiB in 0.0s
 ```
 
 A multipart upload's line also says how many parts it is sent in, and how
 many at once. On a terminal, a line below it is redrawn with how much has
 been sent, then how long the API has been committing it, and cleared when
-the request ends. A line then says how long the upload took and its
-average rate, such as `Uploaded 1000.0 MiB in 25.0s · 40.0 MiB/s`. Not when the command runs in the background or under an AI coding agent,
-nor in an editor's terminal it can't tell apart from one.
+the request ends. Not when the command runs in the background or under an
+AI coding agent, nor in an editor's terminal it can't tell apart from one.
+
+The `Uploaded` line is always printed. An upload that took a second or
+more also gets its average rate, such as
+`Uploaded 1000.0 MiB in 25.0s · 40.0 MiB/s`.
 
 The upload's last state goes to stdout: the ingested upload, or with
 `--no-wait` the upload's answer. Progress goes to stderr, and `-o text`
@@ -4503,13 +4507,15 @@ mapbox tilesets add-layer trees --username user --datasource cafes --layer point
 Run live on 2026-12-14, on a test tileset, with the account and an
 existing datasource's id replaced, and the file's path shortened. Progress
 goes to stderr, one line per step; these lines were taken again against a
-local server once the first and last steps got one:
+local server once the first and last steps got one, and on 2026-12-18 for
+the `Uploaded` line:
 
 ```text
 Checking tileset `user.ncgmu3ygqypw`.
 Created datasource `2r745pvkzu6brs1lo4sl` (cli-add-layer-points).
 If this is stopped, `mapbox tilesets add-layer ncgmu3ygqypw --datasource 2r745pvkzu6brs1lo4sl --username user` adds the datasource once it has data.
 Uploading cli-add-layer-points.geojson (0.0 MiB)
+Uploaded 0.0 MiB in 0.0s
 Waiting up to 30m for upload 204256c9-d9f3-4c12-80fd-019e7d346d76. Stopping the wait leaves it running.
      0s  · committed
      5s  ✓ completed

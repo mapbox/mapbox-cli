@@ -78,7 +78,7 @@ pub(crate) const BASE_URL_ENV: &str = "MAPBOX_INTERNAL_DATASOURCES_URL";
 
 /// A 2xx answer that isn't an upload's state.
 const UNEXPECTED_RESPONSE: &str = "unexpected_response";
-/// A file over [`MAX_FILE_SIZE_MIB`]. The code stays when the limit is raised.
+/// A file over the size limit. The code stays when the limit is raised.
 const FILE_TOO_LARGE: &str = "file_too_large";
 /// A file whose size changed between the check and the end of the request.
 const FILE_CHANGED: &str = "file_changed";

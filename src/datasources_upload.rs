@@ -545,6 +545,7 @@ pub(crate) fn send(
     let (flags, matches, username) = (sender.flags, sender.matches, sender.username);
     let client = sender.client;
 
+    let started = Instant::now();
     let (state, upload_id) = match upload.transport {
         Transport::Singlepart => {
             output::progress(&format!(
@@ -564,6 +565,12 @@ pub(crate) fn send(
             send_parts(sender, steps, upload, token, extra, clock)?
         }
     };
+    // The meter clears its line, so this is what is left of it on screen.
+    output::progress(&uploaded_line(
+        size,
+        started.elapsed(),
+        style::enabled(std::io::stderr().is_terminal()),
+    ));
     let upload_id = upload_id.as_str();
     let status_action = status_command(id, upload_id, username);
 
@@ -1525,6 +1532,21 @@ fn meter_line(sent: u64, total: u64, elapsed: Duration, waiting: Option<Duration
     line
 }
 
+/// What an upload took, muted past the size as the wait's notes are.
+fn uploaded_line(size: u64, took: Duration, color: bool) -> String {
+    let mut detail = format!(" in {}", crate::workflow::progress::elapsed(took));
+    // Under a second the rate is mostly buffering, as on the meter.
+    if took >= Duration::from_secs(1) {
+        let rate = size as f64 / MIB as f64 / took.as_secs_f64();
+        detail.push_str(&format!(" · {rate:.1} MiB/s"));
+    }
+    format!(
+        "Uploaded {}{}",
+        mebibytes(size),
+        style::paint(&detail, &style::muted(), color)
+    )
+}
+
 /// Worded and coded as the generated commands' `--file` errors are.
 fn unreadable(path: &Path, why: &str) -> anyhow::Error {
     CliError::new(
@@ -1818,7 +1840,7 @@ fn describe(mode: Mode, path: &Path, size: u64, planned: &[Planned]) -> Result<(
 #[cfg(test)]
 pub(crate) mod tests {
     use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::thread::JoinHandle;
 
     use super::*;
@@ -1870,7 +1892,11 @@ pub(crate) mod tests {
         let server = std::thread::spawn(move || {
             let mut seen = vec![];
             for (status, body) in responses {
-                let (stream, _) = listener.accept().expect("the client's connection");
+                // A request the client cancels may never connect, and a
+                // blocking accept would then hang the test at `join`.
+                let Some(stream) = accept_within(&listener, Duration::from_secs(10)) else {
+                    break;
+                };
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
                 let mut reader = BufReader::new(stream);
                 let mut line = String::new();
@@ -1929,6 +1955,28 @@ pub(crate) mod tests {
             seen
         });
         (server, format!("http://{addr}"))
+    }
+
+    fn accept_within(listener: &TcpListener, wait: Duration) -> Option<TcpStream> {
+        listener
+            .set_nonblocking(true)
+            .expect("a nonblocking listener");
+        let deadline = Instant::now() + wait;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).expect("a blocking stream");
+                    return Some(stream);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("accepting the client's connection: {e}"),
+            }
+        }
     }
 
     fn uploaded() -> (&'static str, String) {
@@ -2371,7 +2419,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_part_refused_while_others_are_in_flight_ends_the_upload_uncommitted() {
-        // No answer for a commit: one sent would fail to connect instead.
         let (server, base_url) = serve(vec![
             ok(),
             started(),
@@ -2387,7 +2434,11 @@ pub(crate) mod tests {
 
         assert_eq!(cli.status, Some(422));
         assert!(cli.fix.expect("a fix").contains("never committed"));
-        assert_eq!(server.join().expect("the server thread").len(), 4);
+        // The other part reaches the server unless the refusal cancelled it
+        // first, which a loaded machine makes likely enough to see.
+        let seen = server.join().expect("the server thread");
+        assert!((3..=4).contains(&seen.len()), "{} requests", seen.len());
+        assert!(seen.iter().all(|s| !s.line.contains("/commit")));
         let _ = std::fs::remove_file(path);
     }
 
@@ -3235,6 +3286,22 @@ pub(crate) mod tests {
         );
         let asked = Duration::from_secs(30);
         assert_eq!(upload_budget(Some(asked), MAX_SINGLEPART_MIB * MIB), asked);
+    }
+
+    #[test]
+    fn an_upload_ends_with_its_time_and_rate() {
+        assert_eq!(
+            uploaded_line(1000 * MIB, Duration::from_secs(25), false),
+            "Uploaded 1000.0 MiB in 25.0s · 40.0 MiB/s"
+        );
+        assert_eq!(
+            uploaded_line(1000 * MIB, Duration::from_secs(80), false),
+            "Uploaded 1000.0 MiB in 1m 20s · 12.5 MiB/s"
+        );
+        assert_eq!(
+            uploaded_line(MIB, Duration::from_millis(300), false),
+            "Uploaded 1.0 MiB in 0.3s"
+        );
     }
 
     #[test]

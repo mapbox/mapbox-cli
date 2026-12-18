@@ -1554,7 +1554,8 @@ Uploading earthquakes.geojson (0.3 MiB)
 A multipart upload's line also says how many parts it is sent in, and how
 many at once. On a terminal, a line below it is redrawn with how much has
 been sent, then how long the API has been committing it, and cleared when
-the request ends. Not when the command runs in the background or under an AI coding agent,
+the request ends. A line then says how long the upload took and its
+average rate, such as `Uploaded 1000.0 MiB in 25.0s · 40.0 MiB/s`. Not when the command runs in the background or under an AI coding agent,
 nor in an editor's terminal it can't tell apart from one.
 
 The upload's last state goes to stdout: the ingested upload, or with

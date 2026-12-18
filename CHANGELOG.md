@@ -22,7 +22,7 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
-## 2.2.0 - 2026-12-18
+## 2.2.0 - 2026-12-21
 
 - `db datasources upload` and `tilesets add-layer --file` take files of up
   to 1024 MiB, up from 300 MiB. A file over 100 MiB now goes up as a

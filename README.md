@@ -81,11 +81,11 @@ taking the newest, with or without the leading `v`, so the version
 `mapbox --version` prints can be pasted straight in:
 
 ```sh
-curl -fsSL https://cli.mapbox.com/install.sh | MAPBOX_CLI_VERSION=2.1.1 sh
+curl -fsSL https://cli.mapbox.com/install.sh | MAPBOX_CLI_VERSION=2.2.0 sh
 ```
 
 ```powershell
-$env:MAPBOX_CLI_VERSION = '2.1.1'; irm https://cli.mapbox.com/install.ps1 | iex
+$env:MAPBOX_CLI_VERSION = '2.2.0'; irm https://cli.mapbox.com/install.ps1 | iex
 ```
 
 Both scripts put the install directory on your `PATH`: `install.sh` adds a
@@ -138,7 +138,7 @@ Six targets are published: `aarch64-apple-darwin`, `x86_64-apple-darwin`,
 then extract:
 
 ```sh
-version=v2.1.1
+version=v2.2.0
 file=mapbox-${version}-aarch64-apple-darwin.tar.gz
 
 curl -fsSLO "https://cli.mapbox.com/${version}/${file}"
@@ -153,7 +153,7 @@ On Windows the archive is a `.zip`, and PowerShell can read the manifest
 directly:
 
 ```powershell
-$version = 'v2.1.1'
+$version = 'v2.2.0'
 $target  = 'x86_64-pc-windows-msvc'
 
 $manifest = Invoke-RestMethod "https://cli.mapbox.com/$version/manifest.json"

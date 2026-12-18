@@ -291,7 +291,7 @@ pub fn run(
         auth_fix,
         flags,
         mode,
-        clock,
+        (clock, &wait::SystemClock),
         (SIZES, concurrency),
     )
 }
@@ -305,7 +305,7 @@ fn run_sized(
     auth_fix: &dyn Fn(anyhow::Error) -> anyhow::Error,
     flags: RunFlags,
     mode: Mode,
-    clock: &dyn wait::Clock,
+    (clock, pause): (&dyn wait::Clock, &dyn Pause),
     (sizes, concurrency): (Sizes, u32),
 ) -> Result<()> {
     let username = token.username;
@@ -378,7 +378,15 @@ fn run_sized(
     let query = with_token(token.current(), &extra);
     sender.ensure_datasource(&steps, id, &datasource_url, &create_url, &query)?;
 
-    match send(&sender, &steps, &upload, &mut token, &extra, mode, clock)? {
+    match send(
+        &sender,
+        &steps,
+        &upload,
+        &mut token,
+        &extra,
+        mode,
+        (clock, pause),
+    )? {
         Sent::Answered(state) => output::emit_value(mode, &state, None, Some(SERVICE), None),
         Sent::Waited(state) => {
             wait::print_final(mode, SERVICE, &state)?;
@@ -539,7 +547,7 @@ pub(crate) fn send(
     token: &mut Token<'_>,
     extra: &[(String, String)],
     mode: Mode,
-    clock: &dyn wait::Clock,
+    (clock, pause): (&dyn wait::Clock, &dyn Pause),
 ) -> Result<Sent> {
     let Upload { id, path, size, .. } = *upload;
     let (flags, matches, username) = (sender.flags, sender.matches, sender.username);
@@ -562,7 +570,7 @@ pub(crate) fn send(
                 mebibytes(size),
                 upload.concurrency.min(parts as u32)
             ));
-            send_parts(sender, steps, upload, token, extra, clock)?
+            send_parts(sender, steps, upload, token, extra, clock, pause)?
         }
     };
     // The meter clears its line, so this is what is left of it on screen.
@@ -757,10 +765,9 @@ fn send_whole(
 struct PartSent {
     number: u64,
     attempt: u32,
-    /// The bytes this attempt counted toward the meter, taken back if it is
-    /// sent again.
-    counted: Arc<AtomicU64>,
     answer: Result<Answer>,
+    /// To be sent again, with a token read afresh.
+    again: bool,
 }
 
 /// A multipart upload: start it, send its parts, commit them. Returns the
@@ -772,6 +779,7 @@ fn send_parts(
     token: &mut Token<'_>,
     extra: &[(String, String)],
     clock: &dyn wait::Clock,
+    pause: &dyn Pause,
 ) -> Result<(Value, String)> {
     let Upload { id, path, size, .. } = *upload;
     let Transport::Multipart { part, parts } = upload.transport else {
@@ -818,27 +826,45 @@ fn send_parts(
                 .concat();
                 let counted = Arc::new(AtomicU64::new(0));
                 let counters = [Arc::clone(&sent), Arc::clone(&counted)];
-                let cancel = Arc::clone(&cancel);
+                let (sent, cancel) = (Arc::clone(&sent), Arc::clone(&cancel));
                 let (done, part_url) = (done.clone(), &part_url);
                 let client = sender.client;
+                let jitter = clock.jitter();
                 scope.spawn(move || {
-                    let answer = file_body(path, offset, len, &counters, cancel).and_then(|body| {
-                        exchange(
-                            client,
-                            flags.debug,
-                            "POST",
-                            part_url,
-                            &query,
-                            Some((body, OCTET_STREAM)),
-                            // The parts in flight share the uplink.
-                            upload_budget(flags.timeout, len * sharing),
-                        )
-                    });
+                    let answer = file_body(path, offset, len, &counters, Arc::clone(&cancel))
+                        .and_then(|body| {
+                            exchange(
+                                client,
+                                flags.debug,
+                                "POST",
+                                part_url,
+                                &query,
+                                Some((body, OCTET_STREAM)),
+                                // The parts in flight share the uplink.
+                                upload_budget(flags.timeout, len * sharing),
+                            )
+                        });
+                    // Not after the upload was stopped, which ends a part's
+                    // request too, nor when the file ran out under the
+                    // request: sending it again would only fail the same way.
+                    let wait = retry_wait(&answer, attempt, jitter)
+                        .filter(|_| !cancel.load(Ordering::Relaxed))
+                        .filter(|_| answer.is_ok() || shorter_than(path, offset + len).is_none());
+                    if let Some(wait) = wait {
+                        sent.fetch_sub(counted.load(Ordering::Relaxed), Ordering::Relaxed);
+                        if flags.debug {
+                            output::debug(&format!(
+                                "part {number} failed, sending it again in {}",
+                                crate::workflow::progress::elapsed(wait)
+                            ));
+                        }
+                        pause.pause(wait, &cancel);
+                    }
                     let _ = done.send(PartSent {
                         number,
                         attempt,
-                        counted,
                         answer,
+                        again: wait.is_some(),
                     });
                 });
                 in_flight += 1;
@@ -849,53 +875,35 @@ fn send_parts(
             let PartSent {
                 number,
                 attempt,
-                counted,
                 answer,
+                again: send_again,
             } = results.recv().expect("every part sends its result");
             in_flight -= 1;
             if failed.is_some() {
                 continue;
             }
+            if send_again {
+                again.push_back((number, attempt + 1));
+                continue;
+            }
             let (offset, len) = Transport::range(part, number, size);
-            let retry = match answer {
+            match answer {
                 Ok(answer) if answer.is_success() => match part_etag(answer) {
                     Ok(etag) => {
                         etags.insert(number, etag);
-                        continue;
                     }
-                    Err(err) => {
-                        failed = Some(err);
-                        continue;
-                    }
+                    Err(err) => failed = Some(err),
                 },
                 Ok(answer) => {
-                    let err = sender.failure(steps.part, &answer);
-                    if !retried_status(answer.status) {
-                        failed = Some(err);
-                        continue;
-                    }
-                    err
+                    failed = Some(throttled(sender.failure(steps.part, &answer), &answer))
                 }
                 Err(err) => {
-                    // The file ran out under the request: sending it again
-                    // would only fail the same way.
-                    if let Some(now) = shorter_than(path, offset + len) {
-                        failed = Some(cut_short(path, size, now));
-                        continue;
-                    }
-                    err
+                    failed = Some(match shorter_than(path, offset + len) {
+                        Some(now) => cut_short(path, size, now),
+                        None => err,
+                    });
                 }
-            };
-            if attempt >= ATTEMPTS {
-                failed = Some(retry);
-                continue;
             }
-            sent.fetch_sub(counted.load(Ordering::Relaxed), Ordering::Relaxed);
-            if flags.debug {
-                output::debug(&format!("part {number} failed, sending it again"));
-            }
-            clock.sleep(backoff(attempt));
-            again.push_back((number, attempt + 1));
         }
         failed.map_or(Ok(etags), Err)
     });
@@ -1011,6 +1019,8 @@ fn commit(
     let body = json!({ "parts": parts }).to_string();
     let status_action = status_command(upload.id, upload_id, sender.username);
     let named = format!("Upload {upload_id}");
+    // An attempt that got no answer or a 5xx may have committed the upload.
+    let mut maybe_committed = false;
     for attempt in 1..=ATTEMPTS {
         let query = with_token(token.current(), extra);
         let answer = sender.exchange(
@@ -1020,6 +1030,7 @@ fn commit(
             Some((Body::from(body.clone()), JSON)),
             sender.budget(Payload::Bounded),
         );
+        let wait = retry_wait(&answer, attempt, clock.jitter());
         let unanswered = match answer {
             Ok(answer) if answer.is_success() => {
                 return parse_state(answer)
@@ -1036,7 +1047,20 @@ fn commit(
                         )
                     });
             }
-            Ok(answer) if retried_status(answer.status) => sender.failure(steps.commit, &answer),
+            // A 429 wasn't acted on, so it alone commits nothing.
+            Ok(answer) if answer.status == 429 && wait.is_none() && !maybe_committed => {
+                let mut cli = cli_of(throttled(sender.failure(steps.commit, &answer), &answer));
+                cli.message = format!("{named}, commit: {}", cli.message);
+                return Err(with_fix(
+                    cli,
+                    "Nothing was ingested: the API refused the commit for now. Running the \
+                     command again starts a new upload.",
+                ));
+            }
+            Ok(answer) if retried_status(answer.status) => {
+                maybe_committed |= answer.status != 429;
+                sender.failure(steps.commit, &answer)
+            }
             Ok(answer) => {
                 let mut cli = cli_of(sender.failure(steps.commit, &answer));
                 cli.message = format!("{named}, commit: {}", cli.message);
@@ -1045,17 +1069,20 @@ fn commit(
                     "Nothing was ingested: the API refused the commit.",
                 ));
             }
-            Err(err) => err,
+            Err(err) => {
+                maybe_committed = true;
+                err
+            }
         };
-        if attempt == ATTEMPTS {
+        let Some(wait) = wait else {
             return Err(commit_unknown(
                 unanswered,
                 &named,
                 "The commit may have gone through",
                 &status_action,
             ));
-        }
-        clock.sleep(backoff(attempt));
+        };
+        clock.sleep(wait);
     }
     unreachable!("the last attempt returns")
 }
@@ -1083,9 +1110,79 @@ fn state_after_conflict(
     parse_state(answer)
 }
 
-/// Seconds before sending a part or the commit again: 2, then 4.
-fn backoff(attempt: u32) -> Duration {
-    Duration::from_secs(2u64.pow(attempt))
+/// Before sending a part or the commit again when the API doesn't say: 2s,
+/// then 4s. Shorter than a wait's checks, which only ask how work is going.
+const RETRY_BACKOFF: wait::Backoff = wait::Backoff {
+    first: Duration::from_secs(2),
+    longest: Duration::from_secs(4),
+};
+
+/// An API delay longer than this ends the upload rather than holding it.
+const LONGEST_RETRY_WAIT: Duration = Duration::from_secs(60);
+
+/// How long to wait before sending a part or the commit again after
+/// `answer`, or `None` not to send it again. Worked out as a wait's checks
+/// are, with [`RETRY_BACKOFF`]. `jitter` spreads parts refused together.
+fn retry_wait(answer: &Result<Answer>, attempt: u32, jitter: f64) -> Option<Duration> {
+    if attempt >= ATTEMPTS {
+        return None;
+    }
+    let asked = match answer {
+        Ok(answer) if retried_status(answer.status) => asked_wait(answer),
+        Ok(_) => return None,
+        Err(_) => None,
+    };
+    if asked.is_some_and(|asked| asked > LONGEST_RETRY_WAIT) {
+        return None;
+    }
+    Some(wait::backoff_delay(
+        asked,
+        attempt - 1,
+        RETRY_BACKOFF,
+        jitter,
+    ))
+}
+
+/// The delay the API asked for, read as a wait's checks read it.
+fn asked_wait(answer: &Answer) -> Option<Duration> {
+    let body = serde_json::from_str::<Value>(&answer.text).ok();
+    wait::server_delay(body.as_ref(), answer.retry_after.as_deref())
+}
+
+/// Says how long the API asked to wait, when that was too long to hold the
+/// upload for, so the command isn't run again at once.
+fn throttled(err: anyhow::Error, answer: &Answer) -> anyhow::Error {
+    match asked_wait(answer).filter(|asked| *asked > LONGEST_RETRY_WAIT) {
+        Some(asked) => with_fix(
+            cli_of(err),
+            &format!(
+                "The API asked to wait {}.",
+                crate::workflow::progress::elapsed(asked)
+            ),
+        ),
+        None => err,
+    }
+}
+
+/// The wait before a part is sent again, on the part's own thread so the
+/// others go on meanwhile. Not a [`wait::Clock`], which can't cross threads.
+pub(crate) trait Pause: Sync {
+    /// Returns early once `cancel` is set.
+    fn pause(&self, duration: Duration, cancel: &AtomicBool);
+}
+
+impl Pause for wait::SystemClock {
+    fn pause(&self, duration: Duration, cancel: &AtomicBool) {
+        // In steps, so a part refused meanwhile ends the wait too.
+        let end = Instant::now() + duration;
+        while !cancel.load(Ordering::Relaxed) {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
+    }
 }
 
 /// Answers worth sending the same request again for.
@@ -1582,6 +1679,8 @@ pub(crate) fn pointed_at(svc: &ServiceSpec, base_url: &str) -> ServiceSpec {
 pub(crate) struct Answer {
     pub status: u16,
     pub request_id: Option<String>,
+    /// The `Retry-After` header, if the API sent one.
+    pub retry_after: Option<String>,
     pub text: String,
 }
 
@@ -1717,6 +1816,11 @@ fn exchange(
         http::send(request).map_err(|e| executor::transport_failure("Request failed", e))?;
     let status = response.status().as_u16();
     let request_id = executor::request_id(response.headers());
+    let retry_after = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .map(String::from);
     // The status says whether the request was accepted, which matters
     // more to an upload than the body that failed to arrive.
     let text = response.text().map_err(|e| {
@@ -1728,6 +1832,7 @@ fn exchange(
     Ok(Answer {
         status,
         request_id,
+        retry_after,
         text,
     })
 }
@@ -1844,6 +1949,17 @@ pub(crate) mod tests {
     use std::thread::JoinHandle;
 
     use super::*;
+    use crate::wait::tests::FakeClock;
+    use crate::wait::Clock;
+
+    /// A part's wait is recorded with the clock's other sleeps.
+    impl Pause for FakeClock {
+        fn pause(&self, duration: Duration, cancel: &AtomicBool) {
+            if !cancel.load(Ordering::Relaxed) {
+                self.sleep(duration);
+            }
+        }
+    }
 
     const UPLOAD_ID: &str = "3fa85f64-5717-4562-b3fc-2c963f66afa6";
     const DATASOURCE: &str = "/db/v1/datasources/user/earthquakes";
@@ -1873,6 +1989,10 @@ pub(crate) mod tests {
     const STALL: &str = "stall";
     /// After a status: its body ends before its declared length.
     const BREAK_OFF: &str = " (break off)";
+    /// Statuses with a `Retry-After` header, which the status line carries.
+    const THROTTLED_5S: &str = "429 Too Many Requests\r\nRetry-After: 5";
+    const THROTTLED_30S: &str = "429 Too Many Requests\r\nRetry-After: 30";
+    const THROTTLED_2M: &str = "429 Too Many Requests\r\nRetry-After: 120";
 
     /// Answers one request per connection with each response in turn, and
     /// returns what it was sent. `Connection: close` keeps it to one request
@@ -2051,7 +2171,7 @@ pub(crate) mod tests {
             auth_fix,
             timeout,
             (SIZES, crate::config::DEFAULT_UPLOAD_CONCURRENCY),
-            &clock,
+            (&clock, &clock),
         )
     }
 
@@ -2069,7 +2189,18 @@ pub(crate) mod tests {
         path: &Path,
         extra: &[&str],
         concurrency: u32,
-        clock: &crate::wait::tests::FakeClock,
+        clock: &FakeClock,
+    ) -> Result<()> {
+        upload_in_parts_pausing(svc, path, extra, concurrency, (clock, clock))
+    }
+
+    /// [`upload_in_parts`], with the parts' waits on `pause`.
+    fn upload_in_parts_pausing(
+        svc: &ServiceSpec,
+        path: &Path,
+        extra: &[&str],
+        concurrency: u32,
+        clocks: (&FakeClock, &dyn Pause),
     ) -> Result<()> {
         upload_sized(
             svc,
@@ -2079,7 +2210,7 @@ pub(crate) mod tests {
             &|err| err,
             Duration::from_secs(20),
             (TEST_SIZES, concurrency),
-            clock,
+            clocks,
         )
     }
 
@@ -2092,7 +2223,7 @@ pub(crate) mod tests {
         auth_fix: &dyn Fn(anyhow::Error) -> anyhow::Error,
         timeout: Duration,
         sized: (Sizes, u32),
-        clock: &crate::wait::tests::FakeClock,
+        (clock, pause): (&FakeClock, &dyn Pause),
     ) -> Result<()> {
         let mut argv = vec![
             "upload",
@@ -2121,7 +2252,7 @@ pub(crate) mod tests {
             auth_fix,
             flags,
             Mode::Json { pretty: false },
-            clock,
+            (clock, pause),
             sized,
         )
     }
@@ -2321,7 +2452,7 @@ pub(crate) mod tests {
                 {"part_number": 3, "etag": "e3"},
             ]})
         );
-        assert!(clock.slept.borrow().is_empty());
+        assert!(clock.slept().is_empty());
         let _ = std::fs::remove_file(path);
     }
 
@@ -2380,7 +2511,7 @@ pub(crate) mod tests {
         assert_eq!(numbers, [1, 1, 1, 2]);
         assert_eq!(seen[2].body, seen[4].body);
         assert_eq!(
-            *clock.slept.borrow(),
+            clock.slept(),
             [Duration::from_secs(2), Duration::from_secs(4)]
         );
         assert_eq!(
@@ -2414,6 +2545,238 @@ pub(crate) mod tests {
             .expect("a fix")
             .contains("Nothing was ingested: the upload was never committed."));
         assert_eq!(server.join().expect("the server thread").len(), 5);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_retry_waits_as_long_as_the_api_asks_up_to_a_minute() {
+        let secs = Duration::from_secs;
+        let answer_with = |status, retry_after: Option<&str>, text: &str| {
+            Ok(Answer {
+                status,
+                request_id: None,
+                retry_after: retry_after.map(String::from),
+                text: text.to_string(),
+            })
+        };
+        let answer = |status, retry_after| answer_with(status, retry_after, "");
+        assert_eq!(retry_wait(&answer(429, Some("5")), 1, 0.0), Some(secs(5)));
+        assert_eq!(retry_wait(&answer(503, None), 2, 0.0), Some(secs(4)));
+        assert_eq!(
+            retry_wait(&Err(anyhow::anyhow!("no answer")), 1, 0.0),
+            Some(secs(2))
+        );
+        // As a wait reads the API's delay: the body's first, and a `0` isn't
+        // a busy loop.
+        let in_body = answer_with(429, Some("5"), r#"{"retry_after_ms":1500}"#);
+        assert_eq!(
+            retry_wait(&in_body, 1, 0.0),
+            Some(Duration::from_millis(1500))
+        );
+        assert_eq!(
+            retry_wait(&answer(429, Some("0")), 1, 0.0),
+            Some(Duration::from_millis(250))
+        );
+        // An HTTP date isn't read, so the backoff stands.
+        let date = Some("Wed, 21 Oct 2026 07:28:00 GMT");
+        assert_eq!(retry_wait(&answer(429, date), 1, 0.0), Some(secs(2)));
+        // Jitter goes up to a fifth more.
+        assert_eq!(retry_wait(&answer(429, Some("60")), 1, 0.5), Some(secs(72)));
+        assert_eq!(retry_wait(&answer(429, Some("61")), 1, 0.0), None);
+        assert_eq!(retry_wait(&answer(429, Some("5")), ATTEMPTS, 0.0), None);
+        assert_eq!(retry_wait(&answer(422, None), 1, 0.0), None);
+    }
+
+    #[test]
+    fn a_throttled_part_waits_as_long_as_the_api_asks() {
+        let (server, base_url) = serve(vec![
+            ok(),
+            started(),
+            too_many(THROTTLED_5S),
+            part_ok("e1"),
+            part_ok("e2"),
+            committed(),
+        ]);
+        let path = file_of(15);
+        let clock = FakeClock::new(0.0);
+        upload_in_parts(&pointed_at(&base_url), &path, &[], 1, &clock)
+            .expect("the upload succeeds");
+
+        let seen = server.join().expect("the server thread");
+        let numbers: Vec<u64> = seen[2..5].iter().map(part_number).collect();
+        assert_eq!(numbers, [1, 1, 2]);
+        assert_eq!(clock.slept(), [Duration::from_secs(5)]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A 429 whose status line carries `Retry-After`.
+    fn too_many(status: &'static str) -> (&'static str, String) {
+        (status, r#"{"message":"Too Many Requests"}"#.to_string())
+    }
+
+    #[test]
+    fn a_part_told_to_wait_over_a_minute_ends_the_upload() {
+        let (server, base_url) = serve(vec![ok(), started(), too_many(THROTTLED_2M)]);
+        let path = file_of(15);
+        let clock = FakeClock::new(0.0);
+        let cli = cli_error(
+            upload_in_parts(&pointed_at(&base_url), &path, &[], 1, &clock)
+                .expect_err("the part is throttled"),
+        );
+
+        assert_eq!(cli.status, Some(429));
+        let fix = cli.fix.expect("a fix");
+        assert!(fix.contains("The API asked to wait 2m 00s."), "{fix}");
+        assert!(fix.contains("never committed"), "{fix}");
+        assert!(clock.slept().is_empty());
+        assert_eq!(server.join().expect("the server thread").len(), 3);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_commit_told_to_wait_over_a_minute_ends_the_upload_uncommitted() {
+        let (server, base_url) = serve(vec![
+            ok(),
+            started(),
+            part_ok("e1"),
+            part_ok("e2"),
+            too_many(THROTTLED_2M),
+        ]);
+        let path = file_of(15);
+        let clock = FakeClock::new(0.0);
+        let cli = cli_error(
+            upload_in_parts(&pointed_at(&base_url), &path, &[], 1, &clock)
+                .expect_err("the commit is throttled"),
+        );
+
+        assert_eq!(cli.status, Some(429));
+        assert!(
+            cli.message
+                .starts_with(&format!("Upload {MULTIPART_ID}, commit:")),
+            "{}",
+            cli.message
+        );
+        let fix = cli.fix.expect("a fix");
+        assert!(fix.contains("The API asked to wait 2m 00s."), "{fix}");
+        assert!(fix.contains("refused the commit for now"), "{fix}");
+        assert!(clock.slept().is_empty());
+        assert_eq!(server.join().expect("the server thread").len(), 5);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Holds each part's wait until a second part waits too, or 5 seconds
+    /// pass, and counts the most waiting at once.
+    #[derive(Default)]
+    struct Overlap {
+        /// Waiting now, and ever.
+        counts: std::sync::Mutex<(usize, usize)>,
+        joined: std::sync::Condvar,
+        most: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Pause for Overlap {
+        fn pause(&self, _: Duration, _: &AtomicBool) {
+            let mut counts = self.counts.lock().expect("the counts");
+            counts.0 += 1;
+            counts.1 += 1;
+            self.most.fetch_max(counts.0, Ordering::SeqCst);
+            self.joined.notify_all();
+            let (mut counts, _) = self
+                .joined
+                .wait_timeout_while(counts, Duration::from_secs(5), |counts| counts.1 < 2)
+                .expect("the counts");
+            counts.0 -= 1;
+        }
+    }
+
+    #[test]
+    fn parts_throttled_together_wait_together() {
+        let (server, base_url) = serve(vec![
+            ok(),
+            started(),
+            too_many(THROTTLED_5S),
+            too_many(THROTTLED_5S),
+            part_ok("e1"),
+            part_ok("e2"),
+            committed(),
+        ]);
+        let path = file_of(20);
+        let (clock, overlap) = (FakeClock::new(0.0), Overlap::default());
+        upload_in_parts_pausing(&pointed_at(&base_url), &path, &[], 2, (&clock, &overlap))
+            .expect("the upload succeeds");
+
+        assert_eq!(overlap.most.load(Ordering::SeqCst), 2);
+        assert_eq!(server.join().expect("the server thread").len(), 7);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Real waits, noting whether any began.
+    #[derive(Default)]
+    struct RealPause {
+        began: AtomicBool,
+    }
+
+    impl Pause for RealPause {
+        fn pause(&self, duration: Duration, cancel: &AtomicBool) {
+            self.began.store(true, Ordering::SeqCst);
+            wait::SystemClock.pause(duration, cancel);
+        }
+    }
+
+    #[test]
+    fn a_part_refused_while_another_waits_ends_the_wait() {
+        let (server, base_url) = serve_with(
+            vec![
+                ok(),
+                started(),
+                too_many(THROTTLED_30S),
+                answer("422 Unprocessable Entity", "not a format this API can read"),
+            ],
+            // The refusal comes once the other part is waiting.
+            |n| {
+                if n == 3 {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            },
+        );
+        let path = file_of(20);
+        let (clock, pause) = (FakeClock::new(0.0), RealPause::default());
+        let began = Instant::now();
+        let cli = cli_error(
+            upload_in_parts_pausing(&pointed_at(&base_url), &path, &[], 2, (&clock, &pause))
+                .expect_err("a part is refused"),
+        );
+
+        assert_eq!(cli.status, Some(422));
+        assert!(pause.began.load(Ordering::SeqCst));
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(server.join().expect("the server thread").len(), 4);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_part_stopped_with_the_upload_does_not_wait() {
+        // The second part's request is cut off after the first is refused.
+        let (server, base_url) = serve(vec![
+            ok(),
+            started(),
+            answer("422 Unprocessable Entity", "not a format this API can read"),
+            (STALL, String::new()),
+        ]);
+        let path = file_of(20);
+        let (clock, pause) = (FakeClock::new(0.0), RealPause::default());
+        let cli = cli_error(
+            upload_in_parts_pausing(&pointed_at(&base_url), &path, &[], 2, (&clock, &pause))
+                .expect_err("a part is refused"),
+        );
+
+        assert_eq!(cli.status, Some(422));
+        assert!(!pause.began.load(Ordering::SeqCst));
+        server.join().expect("the server thread");
         let _ = std::fs::remove_file(path);
     }
 
@@ -2507,7 +2870,7 @@ pub(crate) mod tests {
 
         assert_eq!(cli.status, Some(422));
         assert!(cli.fix.expect("a fix").contains("Nothing was ingested"));
-        assert!(clock.slept.borrow().is_empty());
+        assert!(clock.slept().is_empty());
         // The third part was never sent.
         assert_eq!(server.join().expect("the server thread").len(), 4);
         let _ = std::fs::remove_file(path);
@@ -2552,7 +2915,7 @@ pub(crate) mod tests {
 
         let seen = server.join().expect("the server thread");
         assert_eq!(seen[4].body, seen[5].body);
-        assert_eq!(*clock.slept.borrow(), [Duration::from_secs(2)]);
+        assert_eq!(clock.slept(), [Duration::from_secs(2)]);
         let _ = std::fs::remove_file(path);
     }
 

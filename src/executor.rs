@@ -3956,7 +3956,7 @@ mod wait_tests {
         )
         .expect("the job succeeds");
         assert_eq!(
-            *clock.slept.borrow(),
+            clock.slept(),
             [Duration::from_secs(5), Duration::from_secs(2)]
         );
     }
@@ -4000,7 +4000,7 @@ mod wait_tests {
             .iter()
             .all(|line| line.starts_with("POST /tilesets/v2/user.trees/quote?")));
         // The body's delay, over the header's, and under the client's 5s.
-        assert_eq!(*clock.slept.borrow(), [Duration::from_millis(1500)]);
+        assert_eq!(clock.slept(), [Duration::from_millis(1500)]);
     }
 
     #[test]

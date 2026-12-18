@@ -252,7 +252,9 @@ pub fn command() -> Command {
     };
 
     Command::new(COMMAND)
-        .about("Get or set settings: update-check, history, log, telemetry")
+        // Every key would wrap top-level help at 80 columns; `key`'s help
+        // lists them all.
+        .about("Get or set settings such as telemetry and upload-concurrency")
         .long_about(
             "Get or set a mapbox setting that persists across shells and sessions, \
              written to a file beside the stored credentials rather than an \

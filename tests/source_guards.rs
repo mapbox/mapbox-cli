@@ -243,6 +243,24 @@ fn only_http_sends_requests() {
     );
 }
 
+/// A `--debug` line printed on its own lands in the middle of a line being
+/// redrawn in place, such as an upload's meter, and loses the muted color.
+#[test]
+fn only_output_prints_debug_lines() {
+    let unexpected: Vec<String> = sources()
+        .into_iter()
+        .filter(|(name, source)| name != "output/mod.rs" && source.contains("\"[debug]"))
+        .map(|(name, _)| format!("src/{name}"))
+        .collect();
+
+    assert!(
+        unexpected.is_empty(),
+        "these modules print a `[debug]` line themselves:\n  {}\n\n\
+         Call `output::debug` instead, which clears a redrawn line first.",
+        unexpected.join("\n  ")
+    );
+}
+
 /// Modules that turn a Mapbox API failure into a `CliError::http`, and so
 /// must carry the response's `X-Request-Id` into it.
 const CARRIES_A_REQUEST_ID: &[&str] = &[

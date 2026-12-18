@@ -221,7 +221,7 @@ fn archive_url(base: &str, git_ref: &str) -> String {
 fn fetch(base: &str, git_ref: &str, debug: bool) -> Result<Vec<u8>> {
     let url = archive_url(base, git_ref);
     if debug {
-        eprintln!("[debug] GET {url}");
+        crate::output::debug(&format!("GET {url}"));
     }
 
     let response = http::send(http::client()?.get(&url))

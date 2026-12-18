@@ -441,6 +441,71 @@ fn datasources_upload_plans_every_request_without_the_token() {
     assert_eq!(upload["query"]["access_token"], "<redacted>");
 }
 
+/// A file over one part goes up in parts, as many at once as the config
+/// says. Where the file system supports it the file is sparse, so it costs
+/// no disk.
+#[test]
+fn a_file_over_one_part_plans_its_parts_and_the_commit() {
+    let config = config_dir("datasources-upload-parts");
+    let file = config.join("large.geojsonl");
+    std::fs::File::create(&file)
+        .and_then(|f| f.set_len(250 * 1024 * 1024))
+        .expect("a sparse test file");
+    let file = file.display().to_string();
+    let set = run(&config, &["config", "set", "upload-concurrency", "2"]);
+    assert!(set.status.success(), "{}", stderr(&set));
+
+    for command in [
+        &[
+            "db",
+            "datasources",
+            "upload",
+            "zz-clitest-datasource",
+            &file,
+        ][..],
+        &["tilesets", "add-layer", "project", "--file", &file][..],
+    ] {
+        let mut argv = vec![
+            "-o",
+            "json",
+            "--username",
+            "zz-clitest",
+            "--token",
+            "sk.a-test-token",
+        ];
+        argv.extend_from_slice(command);
+        argv.push("--dry-run");
+        let out = run(&config, &argv);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let plan = json(&stdout(&out));
+        let requests = plan["requests"].as_array().expect("a list of requests");
+        let start = requests
+            .iter()
+            .position(|request| request["query"]["type"] == "multipart")
+            .expect("a multipart start");
+        assert!(
+            requests[start]["note"]
+                .as_str()
+                .is_some_and(|note| note.contains("3 parts are then sent 2 at once")),
+            "{}",
+            requests[start]
+        );
+        let parts = &requests[start + 1..start + 4];
+        let bytes: Vec<u64> = parts
+            .iter()
+            .map(|part| part["bytes"].as_u64().expect("a part's bytes"))
+            .collect();
+        assert_eq!(bytes, [100 << 20, 100 << 20, 50 << 20]);
+        for (number, part) in parts.iter().enumerate() {
+            assert_eq!(part["query"]["part_number"], (number + 1).to_string());
+            assert_eq!(part["query"]["access_token"], "<redacted>");
+        }
+        assert!(requests[start + 4]["url"]
+            .as_str()
+            .is_some_and(|url| url.ends_with("/uploads/UPLOAD_ID/commit")));
+    }
+}
+
 #[test]
 fn tilesets_add_layer_plans_every_request_without_the_token() {
     let config = config_dir("tilesets-add-layer");

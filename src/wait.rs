@@ -318,9 +318,6 @@ pub struct Follow<'a> {
     pub summary: fn(&Value) -> Option<String>,
     /// Whether a final state is a failure, for the timeline's last mark.
     pub failed: fn(&Value) -> bool,
-    /// `--debug` prints each check's request line, which a line redrawn in
-    /// place would break into.
-    pub debug: bool,
 }
 
 impl Follow<'_> {
@@ -367,9 +364,9 @@ impl Follow<'_> {
             )
         ));
         let started = clock.now();
-        let live = (!self.mode.is_json() && !self.debug)
-            .then(Live::for_stderr)
-            .flatten();
+        // `--debug`'s request lines don't break the line: it is cleared
+        // before each check and drawn again below what the check printed.
+        let live = (!self.mode.is_json()).then(Live::for_stderr).flatten();
         let clock = Watched {
             inner: clock,
             live: live.as_ref(),

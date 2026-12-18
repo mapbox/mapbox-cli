@@ -34,7 +34,18 @@ const UPDATE_CHECK_KEY: &str = "update-check";
 const HISTORY_KEY: &str = "history";
 const LOG_KEY: &str = "log";
 const TELEMETRY_KEY: &str = "telemetry";
-const KEYS: &[&str] = &[UPDATE_CHECK_KEY, HISTORY_KEY, LOG_KEY, TELEMETRY_KEY];
+const UPLOAD_CONCURRENCY_KEY: &str = "upload-concurrency";
+const KEYS: &[&str] = &[
+    UPDATE_CHECK_KEY,
+    HISTORY_KEY,
+    LOG_KEY,
+    TELEMETRY_KEY,
+    UPLOAD_CONCURRENCY_KEY,
+];
+
+/// How many parts of a multipart datasource upload are sent at once.
+pub const DEFAULT_UPLOAD_CONCURRENCY: u32 = 4;
+pub const MAX_UPLOAD_CONCURRENCY: u32 = 16;
 
 const ON: &str = "on";
 const OFF: &str = "off";
@@ -53,6 +64,8 @@ struct Config {
     log: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     telemetry: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upload_concurrency: Option<u32>,
     /// Keys this version doesn't know, kept so that writing the file doesn't
     /// erase a setting a newer version saved.
     #[serde(flatten)]
@@ -72,11 +85,17 @@ impl Config {
         let history = flag("history");
         let log = flag("log");
         let telemetry = flag("telemetry");
+        let upload_concurrency = rest
+            .remove("upload_concurrency")
+            .and_then(|value| value.as_u64())
+            .and_then(|count| u32::try_from(count).ok())
+            .filter(|count| (1..=MAX_UPLOAD_CONCURRENCY).contains(count));
         Config {
             update_check,
             history,
             log,
             telemetry,
+            upload_concurrency,
             rest,
         }
     }
@@ -138,6 +157,14 @@ pub fn telemetry_enabled() -> bool {
     read_config().telemetry.unwrap_or(true)
 }
 
+/// How many parts `mapbox db datasources upload` sends at once, per the
+/// persisted setting.
+pub fn upload_concurrency() -> u32 {
+    read_config()
+        .upload_concurrency
+        .unwrap_or(DEFAULT_UPLOAD_CONCURRENCY)
+}
+
 fn on_off(enabled: bool) -> &'static str {
     if enabled {
         ON
@@ -146,9 +173,44 @@ fn on_off(enabled: bool) -> &'static str {
     }
 }
 
+/// A setting's value: most are switches, `upload-concurrency` is a count.
+#[derive(Debug, PartialEq, Eq)]
+enum Setting {
+    Switch(bool),
+    Count(u32),
+}
+
+impl Setting {
+    fn text(&self) -> String {
+        match self {
+            Setting::Switch(enabled) => on_off(*enabled).to_string(),
+            Setting::Count(count) => count.to_string(),
+        }
+    }
+
+    fn json(&self) -> Value {
+        match self {
+            Setting::Switch(enabled) => json!(enabled),
+            Setting::Count(count) => json!(count),
+        }
+    }
+}
+
 /// `key`'s current value in `config`, resolved to its default the same way
 /// every getter here does. Shared by [`get`] and [`list`] so the two cannot
 /// answer a key differently.
+fn setting(config: &Config, key: &str) -> Setting {
+    match key {
+        UPLOAD_CONCURRENCY_KEY => Setting::Count(
+            config
+                .upload_concurrency
+                .unwrap_or(DEFAULT_UPLOAD_CONCURRENCY),
+        ),
+        _ => Setting::Switch(resolve(config, key)),
+    }
+}
+
+/// A switch's current value in `config`, resolved to its default.
 fn resolve(config: &Config, key: &str) -> bool {
     match key {
         UPDATE_CHECK_KEY => update_check_setting(config),
@@ -170,6 +232,7 @@ fn clear(config: &mut Config, key: &str) {
         HISTORY_KEY => config.history = None,
         LOG_KEY => config.log = None,
         TELEMETRY_KEY => config.telemetry = None,
+        UPLOAD_CONCURRENCY_KEY => config.upload_concurrency = None,
         _ => unreachable!("clap's value_parser restricts `key` to {KEYS:?}"),
     }
 }
@@ -183,12 +246,13 @@ pub fn command() -> Command {
             .help(
                 "update-check: look for a newer version (default on); history: record \
                  each run (on); log: keep diagnostic detail for recorded runs, needs \
-                 history (off); telemetry: send usage events to Mapbox (on)",
+                 history (off); telemetry: send usage events to Mapbox (on); \
+                 upload-concurrency: parts a datasource upload sends at once (4)",
             )
     };
 
     Command::new(COMMAND)
-        .about(format!("Get or set settings: {}", KEYS.join(", ")))
+        .about("Get or set settings: update-check, history, log, telemetry")
         .long_about(
             "Get or set a mapbox setting that persists across shells and sessions, \
              written to a file beside the stored credentials rather than an \
@@ -202,9 +266,12 @@ pub fn command() -> Command {
         )
         .subcommand(
             Command::new("set")
-                .about("Turn a setting on or off, and keep it that way")
+                .about("Turn a setting on or off, or set a number, and keep it that way")
                 .arg(key_arg())
-                .arg(Arg::new("value").required(true).value_parser([ON, OFF])),
+                .arg(Arg::new("value").required(true).help(format!(
+                    "`on` or `off`; for upload-concurrency, a number from 1 to \
+                     {MAX_UPLOAD_CONCURRENCY}"
+                ))),
         )
         .subcommand(Command::new("list").about("List every setting and its current value"))
         .subcommand(
@@ -222,20 +289,81 @@ pub fn command() -> Command {
 
 pub fn get(matches: &ArgMatches, mode: Mode) -> Result<()> {
     let key = matches.get_one::<String>("key").expect("required");
-    let config = read_config();
-    let enabled = resolve(&config, key);
+    let value = setting(&read_config(), key);
 
     output::emit(
         mode,
-        on_off(enabled),
-        json!({ "key": key, "value": enabled }),
+        &value.text(),
+        json!({ "key": key, "value": value.json() }),
     )
+}
+
+/// Refuses a `config set` value its key doesn't take before the command
+/// runs, as a usage error like any clap refuses (exit 2). `<value>` can't
+/// carry clap's own check, which is one list for every key: a switch takes
+/// `on` or `off`, `upload-concurrency` a number.
+pub fn check_value(matches: &ArgMatches, app: &Command) -> std::result::Result<(), clap::Error> {
+    let Some(("set", set)) = matches
+        .subcommand_matches(COMMAND)
+        .and_then(ArgMatches::subcommand)
+    else {
+        return Ok(());
+    };
+    let key = set.get_one::<String>("key").expect("required");
+    let value = set.get_one::<String>("value").expect("required");
+    parse_value(key, value).map(|_| ()).map_err(|e| {
+        // Formatting against the built `config set` adds the usage and
+        // "try '--help'" lines clap's own value check would have printed.
+        let mut app = crate::help_layout::for_parsing(app.clone());
+        app.build();
+        match app
+            .find_subcommand_mut(COMMAND)
+            .and_then(|config| config.find_subcommand_mut("set"))
+        {
+            Some(set) => e.format(set),
+            None => e,
+        }
+    })
+}
+
+/// `value` read as `key` takes it: a switch only `on` or `off`, a count only
+/// digits in range.
+fn parse_value(key: &str, value: &str) -> std::result::Result<Setting, clap::Error> {
+    let (parsed, expected) = match key {
+        UPLOAD_CONCURRENCY_KEY => (
+            Some(value)
+                .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|digits| digits.parse::<u32>().ok())
+                .filter(|count| (1..=MAX_UPLOAD_CONCURRENCY).contains(count))
+                .map(Setting::Count),
+            format!(": {key} takes a number from 1 to {MAX_UPLOAD_CONCURRENCY}"),
+        ),
+        _ => (
+            match value {
+                ON => Some(Setting::Switch(true)),
+                OFF => Some(Setting::Switch(false)),
+                _ => None,
+            },
+            format!("\n  [possible values: {ON}, {OFF}]"),
+        ),
+    };
+    parsed.ok_or_else(|| {
+        clap::Error::raw(
+            clap::error::ErrorKind::InvalidValue,
+            format!("invalid value '{value}' for '<value>'{expected}"),
+        )
+    })
 }
 
 pub fn set(matches: &ArgMatches, mode: Mode) -> Result<()> {
     let key = matches.get_one::<String>("key").expect("required");
     let value = matches.get_one::<String>("value").expect("required");
-    let enabled = value == ON;
+    // `check_value` refused anything else before the command ran.
+    let value = parse_value(key, value).map_err(|err| {
+        let message = err.to_string();
+        CliError::new("usage", message.trim().trim_start_matches("error: "))
+    })?;
+    let enabled = value == Setting::Switch(true);
 
     let mut config = read_config();
     // Diagnostics belong to history records, so they need history on.
@@ -254,19 +382,22 @@ pub fn set(matches: &ArgMatches, mode: Mode) -> Result<()> {
     if key == HISTORY_KEY && !enabled && resolve(&config, LOG_KEY) {
         output::progress("Diagnostic logging (`log`) stays off while history is off.");
     }
-    match key.as_str() {
-        UPDATE_CHECK_KEY => config.update_check = Some(enabled),
-        HISTORY_KEY => config.history = Some(enabled),
-        LOG_KEY => config.log = Some(enabled),
-        TELEMETRY_KEY => config.telemetry = Some(enabled),
+    match (key.as_str(), &value) {
+        (UPDATE_CHECK_KEY, _) => config.update_check = Some(enabled),
+        (HISTORY_KEY, _) => config.history = Some(enabled),
+        (LOG_KEY, _) => config.log = Some(enabled),
+        (TELEMETRY_KEY, _) => config.telemetry = Some(enabled),
+        (UPLOAD_CONCURRENCY_KEY, Setting::Count(count)) => {
+            config.upload_concurrency = Some(*count);
+        }
         _ => unreachable!("clap's value_parser restricts `key` to {KEYS:?}"),
     }
     write_config(&config)?;
 
     output::emit(
         mode,
-        &format!("{key} set to {}.", on_off(enabled)),
-        json!({ "key": key, "value": enabled }),
+        &format!("{key} set to {}.", value.text()),
+        json!({ "key": key, "value": value.json() }),
     )
 }
 
@@ -274,12 +405,12 @@ pub fn list(mode: Mode) -> Result<()> {
     let config = read_config();
     let entries: Vec<Value> = KEYS
         .iter()
-        .map(|key| json!({ "key": key, "value": resolve(&config, key) }))
+        .map(|key| json!({ "key": key, "value": setting(&config, key).json() }))
         .collect();
 
     let fields: Vec<(&str, String)> = KEYS
         .iter()
-        .map(|key| (*key, on_off(resolve(&config, key)).to_string()))
+        .map(|key| (*key, setting(&config, key).text()))
         .collect();
     let text = output::field_lines(&fields, output::result_in_color());
 
@@ -293,11 +424,11 @@ pub fn unset(matches: &ArgMatches, mode: Mode) -> Result<()> {
     clear(&mut config, key);
     write_config(&config)?;
 
-    let enabled = resolve(&config, key);
+    let value = setting(&config, key);
     output::emit(
         mode,
-        &format!("{key} cleared, now {} (default).", on_off(enabled)),
-        json!({ "key": key, "value": enabled }),
+        &format!("{key} cleared, now {} (default).", value.text()),
+        json!({ "key": key, "value": value.json() }),
     )
 }
 
@@ -342,6 +473,48 @@ mod tests {
             serde_json::to_string(&config).expect("serialize"),
             r#"{"history":false,"future_key":[1]}"#
         );
+    }
+
+    #[test]
+    fn upload_concurrency_round_trips_and_ignores_a_count_out_of_range() {
+        let config = Config::parse(r#"{"upload_concurrency":8}"#);
+        assert_eq!(config.upload_concurrency, Some(8));
+        assert_eq!(
+            serde_json::to_string(&config).expect("serialize"),
+            r#"{"upload_concurrency":8}"#
+        );
+        for bad in ["0", "17", "\"4\"", "-1", "2.5"] {
+            let config = Config::parse(&format!(r#"{{"upload_concurrency":{bad}}}"#));
+            assert_eq!(config.upload_concurrency, None, "{bad}");
+            assert_eq!(
+                setting(&config, UPLOAD_CONCURRENCY_KEY),
+                Setting::Count(DEFAULT_UPLOAD_CONCURRENCY)
+            );
+        }
+    }
+
+    #[test]
+    fn each_key_takes_only_its_own_kind_of_value() {
+        assert_eq!(
+            parse_value(UPLOAD_CONCURRENCY_KEY, "16").expect("in range"),
+            Setting::Count(16)
+        );
+        assert_eq!(
+            parse_value(HISTORY_KEY, OFF).expect("a switch"),
+            Setting::Switch(false)
+        );
+        for (key, value) in [
+            (UPLOAD_CONCURRENCY_KEY, "0"),
+            (UPLOAD_CONCURRENCY_KEY, "17"),
+            (UPLOAD_CONCURRENCY_KEY, ON),
+            (HISTORY_KEY, "4"),
+            (UPDATE_CHECK_KEY, "sideways"),
+            (UPLOAD_CONCURRENCY_KEY, "+4"),
+            (UPLOAD_CONCURRENCY_KEY, " 4"),
+            (UPLOAD_CONCURRENCY_KEY, ""),
+        ] {
+            assert!(parse_value(key, value).is_err(), "{key} {value}");
+        }
     }
 
     #[test]

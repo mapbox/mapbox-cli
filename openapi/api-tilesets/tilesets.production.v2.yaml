@@ -157,8 +157,12 @@ paths:
         Returns the tileset's metadata and tags. The working recipe is not included;
         use the recipe endpoint for it. A `private` tileset is readable by its owner
         only; other accounts receive `404`, the same as for a missing tileset.
-        Requires the `tilesets:read` or `datasets:read` scope. The response is
-        cacheable for 300 seconds.
+        Requires the `tilesets:read` or `datasets:read` scope.
+
+        Responses are not cached (`Cache-Control: no-cache, no-store, private`), so
+        a read always reflects the tileset as stored. Note that the store itself is
+        eventually consistent, so a read issued immediately after a write can
+        briefly return the state before it.
       responses:
         '200':
           description: The tileset.
@@ -944,7 +948,6 @@ paths:
                     created_nice: Sun Aug 02 2026 00:00:00 GMT+0000 (Coordinated Universal Time)
                     completed: 1785629400000
                     published: 1785628800000
-                    published_by_client: api
                     filesize: 1048576
                     cu: 1.25
         '401':
@@ -1079,7 +1082,6 @@ paths:
                     errors: []
                     created: 1785628800000
                     completed: 1785629400000
-                    published_by_client: api
                     filesize: 1048576
                     cu: 1.25
         '401':
@@ -1646,12 +1648,6 @@ components:
           type: integer
           description: When the job was submitted for publishing, epoch milliseconds. Set to the same
             value as `created` when the job is created.
-        published_by_client:
-          type: string
-          enum:
-          - api
-          - studio
-          - dataworkbench
         filesize:
           type: integer
           description: Total bytes of source data processed.
@@ -1861,7 +1857,6 @@ components:
         created_nice: Sun Aug 02 2026 00:00:00 GMT+0000 (Coordinated Universal Time)
         completed: 1785629400000
         published: 1785628800000
-        published_by_client: api
         filesize: 1048576
         cu: 1.25
         recipe:

@@ -139,7 +139,10 @@ pub fn command(tilesets: &ServiceSpec, db: &ServiceSpec) -> Option<Command> {
                     .long(FILE_ARG)
                     .value_name("PATH")
                     .value_parser(value_parser!(PathBuf))
-                    .help("A local file to upload to a new datasource, up to 300 MiB"),
+                    .help(format!(
+                        "A local file to upload to a new datasource, up to {} MiB",
+                        datasources_upload::MAX_FILE_SIZE_MIB
+                    )),
             )
             .arg(
                 Arg::new(DATASOURCE_ARG)
@@ -324,6 +327,18 @@ pub fn run(
         Some(path) => Some(datasources_upload::uploadable_size(path)?),
         None => None,
     };
+    let upload_of = |path, size| -> Result<Upload<'_>> {
+        Ok(Upload {
+            id: &request.datasource,
+            path,
+            size,
+            transport: datasources_upload::transport(path, size, false, datasources_upload::SIZES)?,
+            concurrency: crate::config::upload_concurrency(),
+            params: vec![],
+            operation: UploadOperation::Append,
+            limit: Some(wait::DEFAULT_LIMIT),
+        })
+    };
 
     let tileset = [(ID_ARG, request.tileset)];
     let recipe_url = executor::operation_url(steps.get_recipe, username, &tileset)?;
@@ -332,7 +347,6 @@ pub fn run(
     let datasource = [(ID_ARG, request.datasource.as_str())];
     let datasource_url = executor::operation_url(db_steps.get, username, &datasource)?;
     let create_url = executor::operation_url(db_steps.create, username, &datasource)?;
-    let upload_url = executor::operation_url(db_steps.start, username, &datasource)?;
     // `operation_url` has filled the account into each URL above, so there is
     // one by now.
     let account = username.expect("the URLs above need an account");
@@ -356,8 +370,10 @@ pub fn run(
             (Some(path), Some(size)) => {
                 let body = create_body(path);
                 planned.push(Planned::new("POST", &create_url, &query).note(&body.to_string()));
-                let upload_query = [query.clone(), datasources_upload::singlepart()].concat();
-                planned.push(Planned::new("POST", &upload_url, &upload_query).file(size));
+                let upload = upload_of(path, size)?;
+                planned.extend(datasources_upload::planned_upload(
+                    &db_steps, username, &upload, &query,
+                )?);
                 planned.push(Planned::new("GET", &recipe_url, &query).note(
                     "again once the upload is ingested, just before the write, and the \
                              tileset too if there is still no recipe",
@@ -406,14 +422,7 @@ pub fn run(
                 ),
                 style::enabled(std::io::stderr().is_terminal()),
             ));
-            let upload = Upload {
-                id: &request.datasource,
-                path,
-                size,
-                params: datasources_upload::singlepart(),
-                operation: UploadOperation::Append,
-                limit: Some(wait::DEFAULT_LIMIT),
-            };
+            let upload = upload_of(path, size)?;
             let state = match datasources_upload::send(
                 &sender, &db_steps, &upload, &mut token, &extra, mode, clock,
             ) {

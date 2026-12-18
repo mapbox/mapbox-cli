@@ -675,7 +675,7 @@ fn fetch(
     }
 
     if debug {
-        eprintln!("[debug] GET {}", redacted_url(&url, &query));
+        crate::output::debug(&format!("GET {}", redacted_url(&url, &query)));
     }
 
     let response = http::send(

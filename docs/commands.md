@@ -1444,13 +1444,17 @@ Read straight after the upload started, `status` was `committed`,
 Upload a file to a datasource, creating the datasource first if it doesn't
 exist. Requires `datasources:read` and `datasources:write`.
 
-The file is sent in one request, which also commits the upload. Files up
-to 300 MiB are accepted; a larger one fails with `file_too_large` before
-anything is sent. The limit will rise once the command can send a
-multipart upload, with no change to its arguments or output.
+A file of up to 100 MiB is sent in one request, which also commits the
+upload. A larger one, up to 1024 MiB, goes up as a multipart upload: the
+command starts it, sends the file in parts of 100 MiB, four at once, and
+commits the parts once every one has arrived. `mapbox config set
+upload-concurrency <n>` changes how many are sent at once, from 1 to 16.
+`--singlepart` sends a file of up to 300 MiB in one request instead. A
+file over 1024 MiB, or over 300 MiB with `--singlepart`, fails with
+`file_too_large` before anything is sent.
 
 The datasource itself has no such limit, so larger data can go up in
-pieces of up to 300 MiB:
+pieces of up to 1024 MiB:
 
 - Split it between features. Line-delimited GeoJSON splits at any line
   break; a GeoJSON `FeatureCollection` has to become several, each whole.
@@ -1480,6 +1484,17 @@ command exits with the error code `file_changed`: a file that ran out
 before all of it was sent ingested nothing; otherwise the upload was
 committed with the bytes there were at the start.
 
+A multipart upload ingests nothing until its commit, so any failure before
+then leaves nothing to clean up, and running the command again starts a new
+upload. A part that times out, loses its connection, or gets a `429` or
+`5xx` is sent again, up to three times in all; a part refused with another
+`4xx`, such as a `422` for a format the API can't read, ends the upload. A
+file that changes size while its parts are sent is not committed. A commit
+that gets no answer is sent again too; if it went through the first time,
+the API answers the second with a `409`, and the command reads the upload's
+state instead. A commit that still gets no answer may have gone through, so
+its error names the `upload-status` command to check before running again.
+
 Once the upload is committed, the command waits until the API has
 ingested it: until its status is `completed`, `failed` or `retry`. An
 upload that ends as `failed` or `retry`, whether at once or after the
@@ -1488,8 +1503,9 @@ the upload is committed, and `upload-status` reports on the ingestion.
 See [Waiting on the server](#waiting-on-the-server).
 
 The upload has 15 minutes, or longer for a file over about 110 MB: its
-size at 1 Mbit/s. The other requests have 60 seconds. `--timeout` sets
-all of them.
+size at 1 Mbit/s. Each part of a multipart upload gets the time the parts
+in flight together need at that rate, since they share the bandwidth. The
+other requests have 60 seconds. `--timeout` sets all of them.
 
 A login's token is refreshed during a long upload when it is about to
 expire. A token from `--token` or `MAPBOX_ACCESS_TOKEN` is used as given.
@@ -1497,7 +1513,7 @@ expire. A token from `--token` or `MAPBOX_ACCESS_TOKEN` is used as given.
 #### Parameters
 
 `<id>` is the datasource's id. `<file>` is the file to upload, up to
-300 MiB. Its format
+1024 MiB. Its format
 is read from the file itself: GeoJSON or line-delimited GeoJSON,
 gzip-compressed or not, or another common geospatial format such as KML,
 GPX or FlatGeobuf.
@@ -1506,14 +1522,16 @@ GPX or FlatGeobuf.
 | --- | --- |
 | `--operation <operation>` | `append`, the default, adds the data to the branch. `overwrite` replaces the branch's contents. |
 | `--branch <branch>` | The branch to write to. Defaults to `main`. |
+| `--singlepart` | Send the file in one request even if it is over 100 MiB, up to 300 MiB. |
 | `--wait` | Wait until the upload is ingested. The default. |
 | `--no-wait` | Return once the upload is committed. |
 | `--wait-timeout <duration>` | How long to wait for the ingestion: `90`, `90s`, `30m`, `2h`. Default 30m, at most 24h. The file transfer doesn't count. |
 
 `--dry-run` prints every request the upload would send without sending
-any, up to the upload itself. The status checks of the wait after it are
-not listed: there is no upload id to name them by until the upload is
-sent.
+any, up to the upload itself: for a multipart upload, its start, each part
+with the bytes it carries, and the commit, with `UPLOAD_ID` in place of the
+id the start would return. The status checks of the wait after it are not
+listed.
 
 #### Examples
 
@@ -1531,12 +1549,18 @@ datasource was created if it was:
 ```text
 Created datasource earthquakes.
 Uploading earthquakes.geojson (0.3 MiB)
+Uploaded 0.3 MiB in 0.0s
 ```
 
-On a terminal, a line below it is redrawn with how much has been sent, then
-how long the API has been committing it, and cleared when the request ends.
-Not when the command runs in the background or under an AI coding agent,
-nor in an editor's terminal it can't tell apart from one.
+A multipart upload's line also says how many parts it is sent in, and how
+many at once. On a terminal, a line below it is redrawn with how much has
+been sent, then how long the API has been committing it, and cleared when
+the request ends. Not when the command runs in the background or under an
+AI coding agent, nor in an editor's terminal it can't tell apart from one.
+
+The `Uploaded` line is always printed. An upload that took a second or
+more also gets its average rate, such as
+`Uploaded 1000.0 MiB in 25.0s · 40.0 MiB/s`.
 
 The upload's last state goes to stdout: the ingested upload, or with
 `--no-wait` the upload's answer. Progress goes to stderr, and `-o text`
@@ -4416,8 +4440,8 @@ scopes as they do.
 
 With `--file`, the file goes to a new datasource the way
 [`db datasources upload`](#mapbox-db-datasources-upload) sends it, up to
-300 MiB, and the command waits up to 30 minutes for the ingestion before it
-adds the layer. With only `--datasource`, an existing datasource is added
+1024 MiB and in parts over 100 MiB, and the command waits up to 30 minutes
+for the ingestion before it adds the layer. With only `--datasource`, an existing datasource is added
 and nothing is uploaded.
 
 The defaults match Data Workbench's "Upload data", so a layer added here and
@@ -4483,13 +4507,15 @@ mapbox tilesets add-layer trees --username user --datasource cafes --layer point
 Run live on 2026-12-14, on a test tileset, with the account and an
 existing datasource's id replaced, and the file's path shortened. Progress
 goes to stderr, one line per step; these lines were taken again against a
-local server once the first and last steps got one:
+local server once the first and last steps got one, and on 2026-12-18 for
+the `Uploaded` line:
 
 ```text
 Checking tileset `user.ncgmu3ygqypw`.
 Created datasource `2r745pvkzu6brs1lo4sl` (cli-add-layer-points).
 If this is stopped, `mapbox tilesets add-layer ncgmu3ygqypw --datasource 2r745pvkzu6brs1lo4sl --username user` adds the datasource once it has data.
 Uploading cli-add-layer-points.geojson (0.0 MiB)
+Uploaded 0.0 MiB in 0.0s
 Waiting up to 30m for upload 204256c9-d9f3-4c12-80fd-019e7d346d76. Stopping the wait leaves it running.
      0s  · committed
      5s  ✓ completed
@@ -6002,9 +6028,9 @@ Removed /home/user/.local/bin/mapbox.
 ## Config
 
 Settings that persist across shells and sessions — `~/.mapbox/config.json`
-(or `$MAPBOX_CONFIG_DIR`), written the same way credentials are. Each is the
-persisted form of an environment variable that only lasts for the shell it
-was set in, and stays in every future shell instead.
+(or `$MAPBOX_CONFIG_DIR`), written the same way credentials are. Most are
+the persisted form of an environment variable that only lasts for the shell
+it was set in, and stay in every future shell instead.
 
 | Key | Default | What it controls |
 | --- | --- | --- |
@@ -6012,18 +6038,19 @@ was set in, and stays in every future shell instead.
 | `history` | `on` | [Command history](../README.md#command-history), read by `mapbox history`; `MAPBOX_HISTORY=0` or `=1` overrides it for a session |
 | `log` | `off` | [Diagnostic logs](../README.md#diagnostic-logs), shown by `mapbox history show`; `MAPBOX_LOG=1` or `=0` overrides it for a session. Needs `history` on: `config set log on` with history off fails with `history_required` |
 | `telemetry` | `on` | Telemetry — the run's event, the `User-Agent` markers and the update notice; mirrors `MAPBOX_CLI_NO_TELEMETRY` (see [Privacy](../README.md#privacy)) |
+| `upload-concurrency` | `4` | How many parts of a [multipart datasource upload](#mapbox-db-datasources-upload) are sent at once, from 1 to 16 |
 
 ### `mapbox config get`
 
 Prints a setting's current value: `on` in `text` mode, `true`/`false` in
-`json`. Reading an unset `update-check` reports `on` — its default — rather
+`json`; `upload-concurrency` is a number in both. Reading an unset `update-check` reports `on` — its default — rather
 than failing, the same forgiving read the update-check cache itself uses.
 
 #### Parameters
 
 | Parameter | Effect |
 | --- | --- |
-| `<key>` | Which setting to read: `update-check`, `history`, `log` or `telemetry`. |
+| `<key>` | Which setting to read: `update-check`, `history`, `log`, `telemetry` or `upload-concurrency`. |
 
 #### Examples
 
@@ -6062,8 +6089,8 @@ without an environment variable.
 
 | Parameter | Effect |
 | --- | --- |
-| `<key>` | Which setting to change: `update-check`, `history`, `log` or `telemetry`. |
-| `<value>` | `on` or `off`. |
+| `<key>` | Which setting to change: `update-check`, `history`, `log`, `telemetry` or `upload-concurrency`. |
+| `<value>` | `on` or `off`; for `upload-concurrency`, a number from 1 to 16. Any other value is a usage error (exit 2), and nothing is written. |
 
 #### Examples
 
@@ -6118,10 +6145,11 @@ mapbox config list
 <tr><td>
 
 ```
-update-check  on
-history       on
-log           off
-telemetry     on
+update-check        on
+history             on
+log                 off
+telemetry           on
+upload-concurrency  4
 ```
 
 </td><td>
@@ -6143,6 +6171,10 @@ telemetry     on
   {
     "key": "telemetry",
     "value": true
+  },
+  {
+    "key": "upload-concurrency",
+    "value": 4
   }
 ]
 ```
@@ -6161,7 +6193,7 @@ default, a key explicitly set to the old default value does not.
 
 | Parameter | Effect |
 | --- | --- |
-| `<key>` | Which setting to clear: `update-check`, `history`, `log` or `telemetry`. |
+| `<key>` | Which setting to clear: `update-check`, `history`, `log`, `telemetry` or `upload-concurrency`. |
 
 #### Examples
 
@@ -7228,10 +7260,10 @@ faults and are not:
 | `invalid_data` | `--data` was not valid JSON, or a `@<path>`/`@-` body was empty. |
 | `invalid_file` | Input could not be read: a file named by `--file` or by `--data @<path>`, the file given to `db datasources upload`, which is also refused when it is empty, or the file or stdin `db datasources validate-geojson` checks, including a path there that is not a regular file. Also a `@<path>` that is not valid UTF-8, which a JSON body has to be. |
 | `invalid_geojson` | `db datasources validate-geojson` found an invalid feature, or input it cannot read as GeoJSON. For an invalid feature, the message names its index, counted from 0. |
-| `file_too_large` | The file given to `db datasources upload` is over the size it can upload, now 300 MiB. Nothing was sent. |
-| `file_changed` | The file given to `db datasources upload` changed size while it was sent. If it shrank before all of it was sent, the request ended early and nothing was ingested. Otherwise the upload was committed with the bytes there were at the start, and `next_actions` names its `upload-status`. |
+| `file_too_large` | The file given to `db datasources upload` is over the size it can upload, now 1024 MiB, or over 300 MiB with `--singlepart`. Nothing was sent. |
+| `file_changed` | The file given to `db datasources upload` changed size while it was sent. If it shrank before all of it was sent, the request ended early and nothing was ingested. A multipart upload is then not committed, so nothing was ingested either. Otherwise the upload was committed with the bytes there were at the start, and `next_actions` names its `upload-status`. |
 | `upload_failed` | An upload ended as `failed` or `retry`: `db datasources upload` committed it and the API said so, or a wait on `db datasources upload-status` saw it. The message carries the API's reason. |
-| `unexpected_response` | `db datasources upload` got a 2xx answer it can't use. A body that isn't JSON or has no upload id means the upload was committed anyway, so check the datasource's branches with `get` rather than running the command again. An upload of another type than `singlepart` means nothing was ingested. Also a wait's status check answered with something that isn't JSON. |
+| `unexpected_response` | `db datasources upload` got a 2xx answer it can't use. A body that isn't JSON or has no upload id means the upload was committed anyway, so check the datasource's branches with `get` rather than running the command again. An upload of another type than `singlepart` means nothing was ingested, as does a multipart upload's start with no upload id, or a part with no `etag`. Also a wait's status check answered with something that isn't JSON. |
 | `wait_timeout` | A wait ran out of time, set by `--wait-timeout` or 30m. The work carries on at the server; `next_actions` names the command that checks on it and waits again. See [Waiting on the server](#waiting-on-the-server). |
 | `job_failed` | `tilesets publish --wait` or `tilesets get-job --wait` saw the job end as `failed` or `superseded`. The message carries the job's errors. |
 | `binary_response` | The response was bytes and stdout is a terminal. Redirect it to a file. |

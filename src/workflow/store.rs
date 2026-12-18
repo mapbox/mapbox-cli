@@ -371,7 +371,9 @@ fn is_on_main_from(base: &str, repo: &str, commit: &str, debug: bool) -> bool {
         Ok(body) => matches!(body["status"].as_str(), Some("behind" | "identical")),
         Err(e) => {
             if debug {
-                eprintln!("[debug] could not tell whether {commit} is on {repo}'s main: {e:#}");
+                crate::output::debug(&format!(
+                    "could not tell whether {commit} is on {repo}'s main: {e:#}"
+                ));
             }
             false
         }
@@ -396,7 +398,7 @@ fn get(
 ) -> Result<reqwest::blocking::Response> {
     let (repo, git_ref) = asked;
     if debug {
-        eprintln!("[debug] GET {url}");
+        crate::output::debug(&format!("GET {url}"));
     }
     let mut request = http::client()?.get(url).header("Accept", accept);
     if let Some(token) = token {

@@ -26,13 +26,16 @@ that may never merge. They are not releases and are not listed here.
   to 1024 MiB, up from 300 MiB. A file over 100 MiB now goes up as a
   multipart upload: in parts of 100 MiB, four at once, then committed. A
   part or the commit that gets no answer, a 429 or a 5xx is sent again, up
-  to three times in all. A file of up to 100 MiB is still sent in one
+  to three times in all, after the wait the API asks for, as `--wait`
+  reads it, or else 2 seconds, then 4. One told to wait more than a minute
+  ends the upload. A file of up to 100 MiB is still sent in one
   request. A script that needs a file of 100–300 MiB sent in one request,
   as before, can add the new `--singlepart` flag. `file_too_large` now
   means over 1024 MiB, or over 300 MiB with `--singlepart`.
 - `mapbox config set upload-concurrency <n>` sets how many parts are sent
   at once, from 1 to 16. `config list` lists it, so its output has one more
-  entry. A value a key doesn't take is still a usage error, exit 2.
+  entry, and `config --help` names it. A value a key doesn't take is still
+  a usage error, exit 2.
 - `--debug` request lines are muted on a terminal, and no longer break
   into an upload's progress line. A wait keeps its live line under
   `--debug` too.

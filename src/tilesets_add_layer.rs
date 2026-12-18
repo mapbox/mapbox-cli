@@ -424,7 +424,13 @@ pub fn run(
             ));
             let upload = upload_of(path, size)?;
             let state = match datasources_upload::send(
-                &sender, &db_steps, &upload, &mut token, &extra, mode, clock,
+                &sender,
+                &db_steps,
+                &upload,
+                &mut token,
+                &extra,
+                mode,
+                (clock, &crate::wait::SystemClock),
             ) {
                 Ok(Sent::Answered(state) | Sent::Waited(state)) => state,
                 Err(err) => return Err(unfinished(err, &request, username)),

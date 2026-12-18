@@ -1488,7 +1488,11 @@ A multipart upload ingests nothing until its commit, so any failure before
 then leaves nothing to clean up, and running the command again starts a new
 upload. A part that times out, loses its connection, or gets a `429` or
 `5xx` is sent again, up to three times in all; a part refused with another
-`4xx`, such as a `422` for a format the API can't read, ends the upload. A
+`4xx`, such as a `422` for a format the API can't read, ends the upload.
+Before it is sent again, a part waits as long as the API asks, through
+`retry_after_ms` in the answer or else `Retry-After`, as a wait's checks
+do; without either, 2 seconds, then 4. The other parts go on meanwhile. A
+part told to wait more than a minute ends the upload. A
 file that changes size while its parts are sent is not committed. A commit
 that gets no answer is sent again too; if it went through the first time,
 the API answers the second with a `409`, and the command reads the upload's

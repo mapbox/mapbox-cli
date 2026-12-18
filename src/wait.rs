@@ -290,16 +290,40 @@ pub fn poll(
     }
 }
 
+/// Delays that double from `first` up to `longest`.
+#[derive(Clone, Copy)]
+pub(crate) struct Backoff {
+    pub first: Duration,
+    pub longest: Duration,
+}
+
+const POLLING: Backoff = Backoff {
+    first: FIRST_DELAY,
+    longest: LONGEST_DELAY,
+};
+
+/// The server's delay if it gave one, even below `backoff`'s, else
+/// `backoff`'s delay for this cycle; with `jitter` added.
+pub(crate) fn backoff_delay(
+    server: Option<Duration>,
+    cycles: u32,
+    backoff: Backoff,
+    jitter: f64,
+) -> Duration {
+    let base = match server {
+        Some(server) => server.max(SHORTEST_SERVER_DELAY),
+        None => backoff
+            .first
+            .saturating_mul(1u32.checked_shl(cycles).unwrap_or(u32::MAX))
+            .min(backoff.longest),
+    };
+    base.mul_f64(1.0 + jitter.clamp(0.0, MOST_JITTER))
+}
+
 /// Pending answers and failures both count as cycles, so neither resets the
 /// backoff.
 fn next_delay(server: Option<Duration>, cycles: u32, jitter: f64) -> Duration {
-    let base = match server {
-        Some(server) => server.max(SHORTEST_SERVER_DELAY),
-        None => FIRST_DELAY
-            .saturating_mul(1u32.checked_shl(cycles).unwrap_or(u32::MAX))
-            .min(LONGEST_DELAY),
-    };
-    base.mul_f64(1.0 + jitter.clamp(0.0, MOST_JITTER))
+    backoff_delay(server, cycles, POLLING, jitter)
 }
 
 /// One wait, as a command runs it.
@@ -757,42 +781,48 @@ impl Clock for Watched<'_> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
+    use std::sync::Mutex;
 
-    /// Time that moves only when slept, with a fixed jitter.
+    /// Time that moves only when slept, with a fixed jitter. `Sync`, so an
+    /// upload's part threads can sleep on it too.
     pub(crate) struct FakeClock {
         start: Instant,
-        elapsed: Cell<Duration>,
+        elapsed: Mutex<Duration>,
         jitter: f64,
-        pub slept: RefCell<Vec<Duration>>,
+        slept: Mutex<Vec<Duration>>,
     }
 
     impl FakeClock {
         pub(crate) fn new(jitter: f64) -> Self {
             FakeClock {
                 start: Instant::now(),
-                elapsed: Cell::new(Duration::ZERO),
+                elapsed: Mutex::new(Duration::ZERO),
                 jitter,
-                slept: RefCell::new(vec![]),
+                slept: Mutex::new(vec![]),
             }
         }
 
         pub(crate) fn advance(&self, by: Duration) {
-            self.elapsed.set(self.elapsed.get() + by);
+            *self.elapsed.lock().expect("the fake clock") += by;
         }
 
         pub(crate) fn elapsed(&self) -> Duration {
-            self.elapsed.get()
+            *self.elapsed.lock().expect("the fake clock")
+        }
+
+        /// Every sleep so far, in the order they began.
+        pub(crate) fn slept(&self) -> Vec<Duration> {
+            self.slept.lock().expect("the fake clock").clone()
         }
     }
 
     impl Clock for FakeClock {
         fn now(&self) -> Instant {
-            self.start + self.elapsed.get()
+            self.start + self.elapsed()
         }
 
         fn sleep(&self, duration: Duration) {
-            self.slept.borrow_mut().push(duration);
+            self.slept.lock().expect("the fake clock").push(duration);
             self.advance(duration);
         }
 
@@ -906,7 +936,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         // Two server-directed cycles, then the client's third: 20s.
-        assert_eq!(*clock.slept.borrow(), [secs(1), secs(1), secs(20)]);
+        assert_eq!(clock.slept(), [secs(1), secs(1), secs(20)]);
     }
 
     #[test]
@@ -934,7 +964,7 @@ pub(crate) mod tests {
         let (outcome, asked) = run(&clock, secs(30), vec![pending(), pending(), pending()]);
         assert!(matches!(outcome, Outcome::TimedOut));
         assert_eq!(asked, 3);
-        assert_eq!(*clock.slept.borrow(), [secs(5), secs(10), secs(5)]);
+        assert_eq!(clock.slept(), [secs(5), secs(10), secs(5)]);
     }
 
     #[test]

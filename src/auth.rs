@@ -721,7 +721,7 @@ fn refresh_credentials(creds: &mut Credentials, debug: bool) -> Result<()> {
     ];
 
     if debug {
-        eprintln!("[debug] POST {} (grant_type=refresh_token)", TOKEN_ENDPOINT);
+        crate::output::debug(&format!("POST {TOKEN_ENDPOINT} (grant_type=refresh_token)"));
     }
 
     let resp = crate::http::send(client.post(TOKEN_ENDPOINT).form(&params))
@@ -1308,7 +1308,9 @@ fn verify_token(token: &str, debug: bool, timeout: Option<Duration>) -> Result<V
     if debug {
         // Never the real query string. `--debug` output ends up in CI logs and
         // pasted issue reports, and the token is a query parameter here.
-        eprintln!("[debug] GET {VALIDATION_ENDPOINT}?access_token=<redacted>");
+        crate::output::debug(&format!(
+            "GET {VALIDATION_ENDPOINT}?access_token=<redacted>"
+        ));
     }
     // The one request `auth` makes to a Mapbox API rather than to the
     // authorization server, so it is the one `--timeout` has to reach. The
@@ -1765,12 +1767,11 @@ fn register_client(redirect_uri: &str, debug: bool, scopes: &str) -> Result<Clie
     // conservative read-only default. Send both: query for the ceiling, body for
     // clients/proxies that only look at the JSON payload.
     if debug {
-        eprintln!(
-            "[debug] POST {}?scope={}",
-            REGISTRATION_ENDPOINT,
+        crate::output::debug(&format!(
+            "POST {REGISTRATION_ENDPOINT}?scope={}",
             percent_encode(scopes)
-        );
-        eprintln!("[debug] body: {}", body);
+        ));
+        crate::output::debug(&format!("body: {body}"));
     }
 
     let resp = crate::http::send(
@@ -2066,10 +2067,9 @@ fn exchange_code_for_token(
     }
 
     if debug {
-        eprintln!(
-            "[debug] POST {} (grant_type=authorization_code)",
-            TOKEN_ENDPOINT
-        );
+        crate::output::debug(&format!(
+            "POST {TOKEN_ENDPOINT} (grant_type=authorization_code)"
+        ));
     }
 
     let resp = crate::http::send(client.post(TOKEN_ENDPOINT).form(&params))

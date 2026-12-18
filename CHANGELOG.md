@@ -33,6 +33,9 @@ that may never merge. They are not releases and are not listed here.
 - `mapbox config set upload-concurrency <n>` sets how many parts are sent
   at once, from 1 to 16. `config list` lists it, so its output has one more
   entry. A value a key doesn't take is still a usage error, exit 2.
+- `--debug` request lines are muted on a terminal, and no longer break
+  into an upload's progress line. A wait keeps its live line under
+  `--debug` too.
 
 ## 2.1.1 - 2026-12-17
 

@@ -32,6 +32,7 @@ pub(crate) use render::LINE;
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::Result;
 use clap::parser::ValueSource;
@@ -347,6 +348,42 @@ pub fn emit_text_body(mode: Mode, body: &str) -> Result<()> {
 /// result, and a caller redirecting stdout must not collect it.
 pub fn progress(message: &str) {
     eprintln!("{message}");
+}
+
+/// Whether [`redraw`] has a line on screen. Behind a lock because an upload
+/// draws its meter on one thread while its parts print `--debug` lines on
+/// others, and an unlocked line lands in the middle of the meter.
+static REDRAWN: Mutex<bool> = Mutex::new(false);
+const CLEAR_LINE: &str = "\r\x1b[2K";
+
+/// A `--debug` line on stderr, muted so it reads apart from progress. A line
+/// [`redraw`] has on screen is cleared first and drawn again on its next
+/// tick, below this one.
+pub fn debug(line: &str) {
+    let mut drawn = REDRAWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if std::mem::take(&mut *drawn) {
+        eprint!("{CLEAR_LINE}");
+    }
+    let color = style::enabled(std::io::stderr().is_terminal());
+    eprintln!(
+        "{}",
+        style::paint(&format!("[debug] {line}"), &style::muted(), color)
+    );
+}
+
+/// Draws `line` over the one [`redraw`] drew before it.
+pub fn redraw(line: &str) {
+    let mut drawn = REDRAWN.lock().unwrap_or_else(PoisonError::into_inner);
+    eprint!("{CLEAR_LINE}{line}");
+    *drawn = true;
+}
+
+/// Clears the line [`redraw`] drew, if it is still there.
+pub fn clear_redrawn() {
+    let mut drawn = REDRAWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if std::mem::take(&mut *drawn) {
+        eprint!("{CLEAR_LINE}");
+    }
 }
 
 /// Prints one or more tips on stderr, in the one shape every command uses:

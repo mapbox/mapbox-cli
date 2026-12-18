@@ -597,7 +597,6 @@ pub(crate) fn send(
         already: Some(format!("upload {upload_id} was already committed")),
         summary: |state| state["status"].as_str().map(String::from),
         failed: |state| failure(state, None, None).is_some(),
-        debug: flags.debug,
     };
     let auth_fix = sender.auth_fix;
     let delay = wait::server_delay(Some(&state), None);
@@ -886,7 +885,7 @@ fn send_parts(
             }
             sent.fetch_sub(counted.load(Ordering::Relaxed), Ordering::Relaxed);
             if flags.debug {
-                eprintln!("[debug] part {number} failed, sending it again");
+                output::debug(&format!("part {number} failed, sending it again"));
             }
             clock.sleep(backoff(attempt));
             again.push_back((number, attempt + 1));
@@ -1468,17 +1467,14 @@ impl Drop for Meter {
 fn draw_meter(sent: &AtomicU64, total: u64, stop: &AtomicBool) {
     let started = Instant::now();
     let mut all_sent_at = None;
-    let mut drawn = false;
     loop {
-        // Waits a tick before the first line, so `--debug`'s request line
-        // is printed before the meter takes the line below it.
         std::thread::park_timeout(METER_TICK);
         // Checked every tick, so a job sent to the background with Ctrl-Z
         // and `bg` stops drawing over the prompt, and `fg` brings it back.
         let foreground = in_foreground();
         if stop.load(Ordering::Relaxed) {
-            if drawn && foreground {
-                eprint!("\r\x1b[2K");
+            if foreground {
+                output::clear_redrawn();
             }
             return;
         }
@@ -1489,13 +1485,12 @@ fn draw_meter(sent: &AtomicU64, total: u64, stop: &AtomicBool) {
         } else {
             all_sent_at = None;
         }
-        drawn = foreground;
         if foreground {
             let waiting = all_sent_at.map(|at| at.elapsed());
-            eprint!(
-                "\r\x1b[2K  {}",
+            output::redraw(&format!(
+                "  {}",
                 meter_line(bytes, total, started.elapsed(), waiting)
-            );
+            ));
         }
     }
 }
@@ -1681,7 +1676,7 @@ fn exchange(
     timeout: Duration,
 ) -> Result<Answer> {
     if debug {
-        eprintln!("[debug] {method} {}", executor::redacted_url(url, query));
+        output::debug(&format!("{method} {}", executor::redacted_url(url, query)));
     }
     let mut request: RequestBuilder = match method {
         "GET" => client.get(url),

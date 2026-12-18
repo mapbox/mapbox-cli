@@ -306,12 +306,12 @@ fn dispatch(
     // Also after the dry-run branch, so a `[debug]` line always means a
     // request actually went out — never one that only looks like it did.
     if debug {
-        eprintln!("[debug] {} {}", op.method, redacted_url(&url, &query));
+        output::debug(&format!("{} {}", op.method, redacted_url(&url, &query)));
         if let Some(referer) = referer {
-            eprintln!("[debug] Referer: {referer}");
+            output::debug(&format!("Referer: {referer}"));
         }
         for (name, value) in &headers {
-            eprintln!("[debug] {name}: {value}");
+            output::debug(&format!("{name}: {value}"));
         }
     }
 
@@ -1987,7 +1987,6 @@ impl Waiting<'_> {
             already,
             summary: kind.summary(),
             failed: kind.failed(),
-            debug: request.debug,
         };
         let Caller {
             token,
@@ -2052,11 +2051,11 @@ impl StatusRequest<'_> {
             .chain(self.query.iter().cloned())
             .collect();
         if self.debug {
-            eprintln!(
-                "[debug] {} {}",
+            output::debug(&format!(
+                "{} {}",
                 self.method,
                 redacted_url(&self.url, &query)
-            );
+            ));
         }
         let mut request = self
             .client

@@ -837,11 +837,15 @@ paths:
           owner: my-account
           id: earthquakes
           uploadId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+          part_number: 1
           access_token: YOUR_MAPBOX_ACCESS_TOKEN
       summary: Upload a part
       description: |
         Streams one part of a `type=multipart` upload. Not used by `singlepart`
         uploads.
+
+        For `type=multipart` uploads, each part except the last must be at least 5 MiB.
+        An upload can be at most 1 GiB in total and has at most 10,000 parts.
 
         Requires the `datasources:write` scope.
       tags:
@@ -852,6 +856,7 @@ paths:
       - $ref: '#/components/parameters/Owner'
       - $ref: '#/components/parameters/Id'
       - $ref: '#/components/parameters/UploadId'
+      - $ref: '#/components/parameters/PartNumber'
       - $ref: '#/components/parameters/AccessToken'
       requestBody:
         required: true
@@ -873,8 +878,15 @@ paths:
                     upload_id: 3fa85f64-5717-4562-b3fc-2c963f66afa6
                     owner: my-account
                     id: earthquakes
+                    part_number: 1
+                    etag: 9bb58f26192e4ba00f01e2e7b136bbd8
         '400':
-          description: Part rejected (size limit, malformed Content-Length).
+          description: |
+            Request rejected. Possible causes:
+            - `part_number` is missing or is not an integer from 1 to 10,000.
+            - `Content-Length` is missing or malformed.
+            - The request body is empty.
+            - The upload would exceed the total upload size limit.
           content:
             application/json:
               schema:
@@ -897,8 +909,9 @@ paths:
             API can read, it is a recognised format this API cannot ingest,
             it is gzip-compressed data that is not GeoJSON or line-delimited
             GeoJSON, or it starts like gzip but does not decompress.
-            For `multipart` uploads only the first part is inspected; if it never
-            arrives, the assembled file is checked at commit instead.
+            For `multipart` uploads only part 1 is inspected, and a `422` on part 1 marks the
+            upload failed, so start a new upload. If the commit's first part is not the part 1
+            that was inspected, the assembled file is checked at commit instead.
           content:
             application/json:
               schema:
@@ -998,6 +1011,10 @@ paths:
         Asynchronous: returns `202` as soon as the work is queued. Poll
         `GET .../uploads/{uploadId}` for the current state.
 
+        For `type=multipart` uploads, send every part's number and `etag` in `parts`. The file is
+        assembled in ascending part-number order from exactly that list. Each part except the last
+        must be at least 5 MiB. An upload can be at most 1 GiB in total and has at most 10,000 parts.
+
         Requires the `datasources:write` scope.
       tags:
       - Uploads
@@ -1009,7 +1026,7 @@ paths:
       - $ref: '#/components/parameters/UploadId'
       - $ref: '#/components/parameters/AccessToken'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
@@ -1017,7 +1034,12 @@ paths:
             examples:
               commit-upload:
                 summary: Commit with version metadata
-                value: {}
+                value:
+                  parts:
+                  - part_number: 1
+                    etag: 9bb58f26192e4ba00f01e2e7b136bbd8
+                  - part_number: 2
+                    etag: 4c2f0a6d7b1e83a95d0c1b7e2f6a8d34
       responses:
         '200':
           description: Ingestion had already reached a terminal status when the commit returned.
@@ -1051,6 +1073,14 @@ paths:
             - The body has a key not defined by `CommitUploadBody`.
             - `metadata` is not a JSON object, is nested more than 32 levels
               deep, or exceeds 16 KiB when JSON-encoded.
+            - `parts` is missing, is empty, has more than 10,000 entries, repeats a
+              `part_number`, or is not in ascending `part_number` order.
+            - A listed part was never uploaded, or its `etag` does not match the
+              uploaded part.
+            - A part other than the last is smaller than 5 MiB.
+            - The listed parts add up to more than 1 GiB in total.
+
+            A `400` leaves the upload open, so the request can be corrected and sent again.
           content:
             application/json:
               schema:
@@ -1065,6 +1095,9 @@ paths:
           description: |
             The upload was already committed or has permanently failed. Always
             returned for `singlepart` uploads, which are committed on upload.
+            Also returned when the parts of a `multipart` upload are no longer available, for
+            example because the upload expired; the upload is then marked failed. After a
+            `409`, read `GET .../uploads/{uploadId}` for the upload's state.
           content:
             application/json:
               schema:
@@ -1078,7 +1111,8 @@ paths:
         '422':
           description: |
             The assembled file failed format validation. Only returned for a
-            `multipart` upload whose first part never arrived, so its file was
+            `multipart` upload whose first part was not checked when it arrived, for
+            example because the lowest part number in `parts` is not 1, so its file was
             checked at commit instead: it is not a format this API can read, it is
             a recognised format this API cannot ingest, it is gzip-compressed data
             that is not GeoJSON or line-delimited GeoJSON, or it starts like gzip
@@ -1171,6 +1205,19 @@ components:
         type: string
         format: uuid
       example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    PartNumber:
+      name: part_number
+      in: query
+      required: true
+      description: |
+        Position of this part in the assembled file, an integer from 1 to 10,000. Part numbers don't
+        need to be consecutive. They only set the order of the parts in the assembled file.
+        Sending a part number again replaces the earlier copy of that part, which is how a
+        failed part is retried. A part 1 sent again must be in the same format as before; a
+        different format fails the upload. Parts can be uploaded in any order and in parallel.
+      schema:
+        $ref: '#/components/schemas/PartNumberValue'
+      example: 1
     AccessToken:
       name: access_token
       in: query
@@ -1343,12 +1390,19 @@ components:
           example: '799472732836488995'
         status:
           $ref: '#/components/schemas/UploadStatusEnum'
+    PartNumberValue:
+      type: integer
+      minimum: 1
+      maximum: 10000
+      example: 1
     UploadChunkV3:
       type: object
       required:
       - upload_id
       - owner
       - id
+      - part_number
+      - etag
       properties:
         upload_id:
           type: string
@@ -1358,6 +1412,16 @@ components:
         id:
           type: string
           example: earthquakes
+        part_number:
+          $ref: '#/components/schemas/PartNumberValue'
+          description: |
+            The part number from the request.
+        etag:
+          type: string
+          example: 9bb58f26192e4ba00f01e2e7b136bbd8
+          description: |
+            Identifier of the stored part. Send it back with this part's number in the
+            commit request's list of parts. Treat the value as opaque.
     UploadStateV3:
       type: object
       required:
@@ -1833,7 +1897,33 @@ components:
     CommitUploadBody:
       type: object
       additionalProperties: false
-      properties: {}
+      required:
+      - parts
+      properties:
+        parts:
+          type: array
+          minItems: 1
+          maxItems: 10000
+          description: |
+            Every uploaded part, in ascending `part_number` order with no repeated numbers.
+            The numbers don't need to be consecutive.
+            The upload is assembled from exactly this list, in that order.
+          items:
+            $ref: '#/components/schemas/CommitPart'
+    CommitPart:
+      type: object
+      additionalProperties: false
+      required:
+      - part_number
+      - etag
+      properties:
+        part_number:
+          $ref: '#/components/schemas/PartNumberValue'
+        etag:
+          type: string
+          example: 9bb58f26192e4ba00f01e2e7b136bbd8
+          description: |
+            The `etag` returned when this part was uploaded. Surrounding double quotes are optional.
     DetailStrategy:
       type: object
       additionalProperties: false

@@ -120,10 +120,56 @@ fn an_unknown_key_or_value_is_a_usage_error_not_a_panic() {
         .args(["config", "set", "update-check", "sideways"])
         .output()
         .expect("run mapbox config set");
-    assert!(!bad_value.status.success());
+    assert_eq!(
+        bad_value.status.code(),
+        Some(2),
+        "a usage error, as in 2.1.1"
+    );
     assert!(
         !config_dir(&home).join("config.json").exists(),
         "a rejected value must not reach the file"
+    );
+}
+
+#[test]
+fn upload_concurrency_takes_a_count_and_refuses_anything_else() {
+    let home = scratch("upload-concurrency");
+
+    let set = command(&home)
+        .args(["-o", "json", "config", "set", "upload-concurrency", "8"])
+        .output()
+        .expect("run mapbox config set");
+    assert!(set.status.success());
+    assert_eq!(stdout(&set), r#"{"key":"upload-concurrency","value":8}"#);
+
+    for bad in ["0", "17", "on", "many", "+4"] {
+        let refused = command(&home)
+            .args(["config", "set", "upload-concurrency", bad])
+            .output()
+            .expect("run mapbox config set");
+        assert_eq!(refused.status.code(), Some(2), "{bad} is a usage error");
+    }
+    let switch = command(&home)
+        .args(["-o", "json", "config", "set", "history", "8"])
+        .output()
+        .expect("run mapbox config set");
+    assert_eq!(
+        switch.status.code(),
+        Some(2),
+        "a switch takes only on or off"
+    );
+    let error: serde_json::Value =
+        serde_json::from_slice(&switch.stderr).expect("a JSON error on stderr");
+    assert_eq!(error["code"], "usage");
+
+    let read_back = command(&home)
+        .args(["-o", "text", "config", "get", "upload-concurrency"])
+        .output()
+        .expect("run mapbox config get");
+    assert_eq!(
+        stdout(&read_back),
+        "8",
+        "a refused value leaves the last one"
     );
 }
 
@@ -139,7 +185,7 @@ fn list_reports_every_setting_including_an_unset_one() {
     assert!(empty.status.success());
     assert_eq!(
         stdout(&empty),
-        r#"[{"key":"update-check","value":true},{"key":"history","value":true},{"key":"log","value":false},{"key":"telemetry","value":true}]"#
+        r#"[{"key":"update-check","value":true},{"key":"history","value":true},{"key":"log","value":false},{"key":"telemetry","value":true},{"key":"upload-concurrency","value":4}]"#
     );
 
     let set = command(&home)
@@ -155,7 +201,7 @@ fn list_reports_every_setting_including_an_unset_one() {
     assert!(after.status.success());
     assert_eq!(
         stdout(&after),
-        r#"[{"key":"update-check","value":false},{"key":"history","value":true},{"key":"log","value":false},{"key":"telemetry","value":true}]"#
+        r#"[{"key":"update-check","value":false},{"key":"history","value":true},{"key":"log","value":false},{"key":"telemetry","value":true},{"key":"upload-concurrency","value":4}]"#
     );
 
     let text = command(&home)
@@ -165,7 +211,7 @@ fn list_reports_every_setting_including_an_unset_one() {
     assert!(text.status.success());
     assert_eq!(
         stdout(&text),
-        "update-check  off\nhistory       on\nlog           off\ntelemetry     on"
+        "update-check        off\nhistory             on\nlog                 off\ntelemetry           on\nupload-concurrency  4"
     );
 }
 

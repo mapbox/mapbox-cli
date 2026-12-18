@@ -22,6 +22,18 @@ that may never merge. They are not releases and are not listed here.
 
 ## Unreleased
 
+- `db datasources upload` and `tilesets add-layer --file` take files of up
+  to 1024 MiB, up from 300 MiB. A file over 100 MiB now goes up as a
+  multipart upload: in parts of 100 MiB, four at once, then committed. A
+  part or the commit that gets no answer, a 429 or a 5xx is sent again, up
+  to three times in all. A file of up to 100 MiB is still sent in one
+  request, and `--singlepart` sends one of up to 300 MiB that way, as
+  before. `file_too_large` now means over 1024 MiB, or over 300 MiB with
+  `--singlepart`.
+- `mapbox config set upload-concurrency <n>` sets how many parts are sent
+  at once, from 1 to 16. `config list` lists it, so its output has one more
+  entry. A value a key doesn't take is still a usage error, exit 2.
+
 ## 2.1.1 - 2026-12-17
 
 - `geocoder forward`, `geocoder reverse` and `geocoder batch --help` now say

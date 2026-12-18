@@ -1,27 +1,31 @@
 //! `mapbox db datasources upload`: sends a file to a datasource, creating the
 //! datasource first if it doesn't exist.
 //!
-//! The file goes up as a `type=singlepart` upload: one request that carries
-//! the whole file and commits it, so its answer is the upload's state. The API
-//! takes up to 300 MiB that way. A larger file needs a multipart upload, which
-//! this doesn't send yet: the API is changing how parts are numbered and
-//! committed. The command's arguments and output are meant to stay as they are
-//! when it does.
+//! A file of up to one part's size, 100 MiB, goes up as a `type=singlepart`
+//! upload: one request that carries the whole file and commits it, so its
+//! answer is the upload's state. `--singlepart` sends a file of up to 300 MiB,
+//! the most one request can carry, the same way. A larger file goes up as a
+//! `type=multipart` upload, of up to 1024 MiB: a request that starts it, its
+//! parts, several at once (`config set upload-concurrency`), and a commit that
+//! lists every part's number and `etag`. Nothing is ingested before the
+//! commit, so a failure on the way there leaves nothing to clean up, and a
+//! part that fails for want of an answer is sent again.
 //!
 //! `spec::WITHHELD_OPERATIONS` keeps the upload steps from being commands of
-//! their own; this sends the start step, with its path and query parameters
-//! read from the datasources spec.
+//! their own; this sends them, with their path and query parameters read from
+//! the datasources spec.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use clap::{value_parser, Arg, ArgMatches, Command};
+use clap::{value_parser, Arg, ArgAction, ArgMatches, Command};
 use reqwest::blocking::{Body, Client, RequestBuilder};
 use serde_json::{json, Value};
 
@@ -39,13 +43,20 @@ pub const COMMAND: &str = "upload";
 
 const ID_ARG: &str = "id";
 const FILE_ARG: &str = "file";
+const SINGLEPART_ARG: &str = "singlepart";
 
 const DRY_RUN_HELP: &str = "Print the requests this would send, then exit without sending them";
 
 /// Set by the command rather than by a flag.
 const TYPE_PARAM: &str = "type";
 const SINGLEPART: &str = "singlepart";
+const MULTIPART: &str = "multipart";
 const OPERATION_PARAM: &str = "operation";
+const PART_NUMBER_PARAM: &str = "part_number";
+const UPLOAD_ID_ARG: &str = "uploadId";
+/// Stands in for the upload id in a dry run, which has none yet. Not
+/// `{upload_id}`, which `operation_url` would read as a parameter it lacks.
+const UPLOAD_ID_PLACEHOLDER: &str = "UPLOAD_ID";
 
 /// What running an upload again would do, should the first have been
 /// committed. `append` is the API's default.
@@ -58,6 +69,7 @@ pub(crate) enum UploadOperation {
 const ACCESS_TOKEN: &str = "access_token";
 
 const OCTET_STREAM: &str = "application/octet-stream";
+const JSON: &str = "application/json";
 
 /// Sends every request to this base URL instead of the spec's, so
 /// `tests/datasources_upload.rs` can run the command against a loopback
@@ -72,9 +84,55 @@ const FILE_TOO_LARGE: &str = "file_too_large";
 const FILE_CHANGED: &str = "file_changed";
 
 const MIB: u64 = 1024 * 1024;
-/// api-sources' `MAX_CHUNK_SIZE_MB`, which it counts in MiB. Checked here
-/// too, so an oversized file fails before it is sent rather than after.
-const MAX_FILE_SIZE_MIB: u64 = 300;
+/// api-sources' `MAX_CHUNK_SIZE_MB`, which it counts in MiB: the most one
+/// request can carry.
+const MAX_SINGLEPART_MIB: u64 = 300;
+/// api-sources' `MAX_UPLOAD_SIZE_MB`, the spec's 1 GiB. Checked here too, so
+/// an oversized file fails before it is sent rather than after.
+pub(crate) const MAX_FILE_SIZE_MIB: u64 = 1024;
+/// Also where multipart starts: a file that fits in one part goes up in one
+/// request. Above the API's 5 MiB minimum and under [`MAX_SINGLEPART_MIB`].
+const PART_SIZE_MIB: u64 = 100;
+/// Each part, and the commit, is sent at most this many times. The API
+/// replaces a part sent again under the same number, and answers a commit
+/// sent again after one that went through with a 409.
+const ATTEMPTS: u32 = 3;
+
+/// Where an upload is split. Only tests use other sizes than [`SIZES`].
+#[derive(Clone, Copy)]
+pub(crate) struct Sizes {
+    /// The largest file one request takes.
+    pub singlepart: u64,
+    /// Every part's size but the last one's.
+    pub part: u64,
+    /// The largest file an upload takes.
+    pub max: u64,
+}
+
+pub(crate) const SIZES: Sizes = Sizes {
+    singlepart: MAX_SINGLEPART_MIB * MIB,
+    part: PART_SIZE_MIB * MIB,
+    max: MAX_FILE_SIZE_MIB * MIB,
+};
+
+/// How a file goes up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Transport {
+    Singlepart,
+    /// `parts` parts of `part` bytes, the last one shorter.
+    Multipart {
+        part: u64,
+        parts: u64,
+    },
+}
+
+impl Transport {
+    /// Part `number`'s offset into a file of `size` bytes, and its length.
+    fn range(part: u64, number: u64, size: u64) -> (u64, u64) {
+        let offset = (number - 1) * part;
+        (offset, part.min(size - offset))
+    }
+}
 
 /// 1 Mbit/s, the uplink `http::TRANSFER_TIMEOUT` is sized for (about 110 MB
 /// in its 15 minutes). A larger file gets time at the same rate.
@@ -85,6 +143,8 @@ pub(crate) struct Steps<'a> {
     pub get: &'a Operation,
     pub create: &'a Operation,
     pub start: &'a Operation,
+    pub part: &'a Operation,
+    pub commit: &'a Operation,
     pub status: &'a Operation,
 }
 
@@ -102,6 +162,8 @@ impl<'a> Steps<'a> {
             get: find("get")?,
             create: find("create")?,
             start: find("upload-init")?,
+            part: find("upload-part")?,
+            commit: find("upload-commit")?,
             status: find("upload-status")?,
         })
     }
@@ -129,13 +191,18 @@ pub fn command(svc: &ServiceSpec) -> Option<Command> {
         .long_about(crate::with_docs_link(
             format!(
                 "Upload a file to a datasource, creating the datasource if it doesn't exist.\n\n\
-                 The file is sent in one request, which commits the upload. Files up to \
-                 {MAX_FILE_SIZE_MIB} MiB are accepted. The command then waits until the API has \
-                 ingested it; with `--no-wait` it returns at once, and \
+                 A file of up to {PART_SIZE_MIB} MiB is sent in one request, which commits \
+                 the upload. A larger one, up to {MAX_FILE_SIZE_MIB} MiB, is sent in parts of \
+                 {PART_SIZE_MIB} MiB, {} at once unless `mapbox config set upload-concurrency` \
+                 says otherwise, and committed once every part has arrived. A part that gets \
+                 no answer is sent again. `--singlepart` sends a file of up to \
+                 {MAX_SINGLEPART_MIB} MiB in one request instead. The command then waits until \
+                 the API has ingested the file; with `--no-wait` it returns at once, and \
                  `mapbox db datasources upload-status` reports on the ingestion.\n\n\
                  The format is read from the file itself: GeoJSON or line-delimited GeoJSON, \
                  gzip-compressed or not, or another common geospatial format such as KML, GPX \
-                 or FlatGeobuf."
+                 or FlatGeobuf.",
+                crate::config::DEFAULT_UPLOAD_CONCURRENCY
             ),
             SERVICE,
         ))
@@ -145,6 +212,15 @@ pub fn command(svc: &ServiceSpec) -> Option<Command> {
                 .required(true)
                 .value_parser(value_parser!(PathBuf))
                 .help(format!("The file to upload, up to {MAX_FILE_SIZE_MIB} MiB")),
+        )
+        .arg(
+            Arg::new(SINGLEPART_ARG)
+                .long(SINGLEPART_ARG)
+                .action(ArgAction::SetTrue)
+                .help(format!(
+                    "Send the file in one request even if it is over {PART_SIZE_MIB} MiB, up to \
+                     {MAX_SINGLEPART_MIB} MiB"
+                )),
         )
         .arg(executor::dry_run_arg(DRY_RUN_HELP))
         .args(wait::args(wait::Default::Wait));
@@ -201,11 +277,36 @@ pub(crate) fn with_token(token: Option<&str>, extra: &[(String, String)]) -> Vec
 pub fn run(
     svc: &ServiceSpec,
     matches: &ArgMatches,
+    token: Token<'_>,
+    auth_fix: &dyn Fn(anyhow::Error) -> anyhow::Error,
+    flags: RunFlags,
+    mode: Mode,
+    clock: &dyn wait::Clock,
+) -> Result<()> {
+    let concurrency = crate::config::upload_concurrency();
+    run_sized(
+        svc,
+        matches,
+        token,
+        auth_fix,
+        flags,
+        mode,
+        clock,
+        (SIZES, concurrency),
+    )
+}
+
+/// [`run`], with the sizes and concurrency tests choose.
+#[allow(clippy::too_many_arguments)]
+fn run_sized(
+    svc: &ServiceSpec,
+    matches: &ArgMatches,
     mut token: Token<'_>,
     auth_fix: &dyn Fn(anyhow::Error) -> anyhow::Error,
     flags: RunFlags,
     mode: Mode,
     clock: &dyn wait::Clock,
+    (sizes, concurrency): (Sizes, u32),
 ) -> Result<()> {
     let username = token.username;
     let redirected = http::url_override(BASE_URL_ENV).map(|base| pointed_at(svc, &base));
@@ -218,14 +319,14 @@ pub fn run(
         .get_one::<PathBuf>(FILE_ARG)
         .expect("the file is required");
 
-    let size = uploadable_size(path)?;
+    let size = checked_size(path, sizes)?;
+    let transport = transport(path, size, matches.get_flag(SINGLEPART_ARG), sizes)?;
 
     let datasource_url = executor::operation_url(steps.get, username, &[(ID_ARG, id)])?;
     let create_url = executor::operation_url(steps.create, username, &[(ID_ARG, id)])?;
-    let upload_url = executor::operation_url(steps.start, username, &[(ID_ARG, id)])?;
 
     let extra = executor::extra_query_from_env();
-    let mut upload_params = singlepart();
+    let mut upload_params = vec![];
     for param in steps.flag_params() {
         if let Some(value) = matches.get_one::<String>(&param.arg_name) {
             upload_params.push((param.name.clone(), value.clone()));
@@ -239,20 +340,29 @@ pub fn run(
     } else {
         UploadOperation::Append
     };
+    let upload = Upload {
+        id,
+        path,
+        size,
+        transport,
+        concurrency,
+        params: upload_params,
+        operation,
+        limit: wait::requested(matches, wait::Default::Wait),
+    };
 
     if flags.dry_run {
         let query = with_token(token.token.as_deref(), &extra);
-        let upload_query = [query.clone(), upload_params].concat();
         if token.token.is_none() {
             output::progress(
                 "Note: no access token was resolved, so the real requests would be unauthenticated.",
             );
         }
-        let planned = [
+        let mut planned = vec![
             Planned::new("GET", &datasource_url, &query),
             Planned::new("POST", &create_url, &query).note("only if the datasource doesn't exist"),
-            Planned::new("POST", &upload_url, &upload_query).file(size),
         ];
+        planned.extend(planned_upload(&steps, username, &upload, &query)?);
         return describe(mode, path, size, &planned);
     }
 
@@ -268,14 +378,6 @@ pub fn run(
     let query = with_token(token.current(), &extra);
     sender.ensure_datasource(&steps, id, &datasource_url, &create_url, &query)?;
 
-    let upload = Upload {
-        id,
-        path,
-        size,
-        params: upload_params,
-        operation,
-        limit: wait::requested(matches, wait::Default::Wait),
-    };
     match send(&sender, &steps, &upload, &mut token, &extra, mode, clock)? {
         Sent::Answered(state) => output::emit_value(mode, &state, None, Some(SERVICE), None),
         Sent::Waited(state) => {
@@ -285,33 +387,69 @@ pub fn run(
     }
 }
 
-/// The start step's query for a singlepart upload, before `--operation` and
-/// `--branch`.
-pub(crate) fn singlepart() -> Vec<(String, String)> {
-    vec![(TYPE_PARAM.to_string(), SINGLEPART.to_string())]
-}
-
 /// The file's size, refusing one this can't upload before anything is sent.
 pub(crate) fn uploadable_size(path: &Path) -> Result<u64> {
+    checked_size(path, SIZES)
+}
+
+fn checked_size(path: &Path, sizes: Sizes) -> Result<u64> {
     let size = file_size(path)?;
-    if size > MAX_FILE_SIZE_MIB * MIB {
-        return Err(CliError::new(
-            FILE_TOO_LARGE,
-            format!(
-                "`{}` is {}, over the {MAX_FILE_SIZE_MIB} MiB a datasource upload takes",
-                path.display(),
-                mebibytes(size)
+    if size > sizes.max {
+        return Err(too_large(
+            path,
+            size,
+            sizes.max,
+            "a datasource upload takes",
+            &format!(
+                "Nothing was sent. Split it between features into files of up to {}, \
+                 compressing each on its own, and upload each one: `append`, the default \
+                 operation, adds each to the branch, and `--operation overwrite` on the first \
+                 replaces the data.",
+                mebibytes_whole(sizes.max)
             ),
-        )
-        .with_remedy(Remedy::default().with_fix(&format!(
-            "Nothing was sent. Split it between features into files of up to \
-             {MAX_FILE_SIZE_MIB} MiB, compressing each on its own, and upload each one: \
-             `append`, the default operation, adds each to the branch, and \
-             `--operation overwrite` on the first replaces the data."
-        )))
-        .into());
+        ));
     }
     Ok(size)
+}
+
+/// How a file of `size` bytes goes up: in one request if it fits in one part
+/// or `singlepart` asks for it, in parts otherwise.
+pub(crate) fn transport(
+    path: &Path,
+    size: u64,
+    singlepart: bool,
+    sizes: Sizes,
+) -> Result<Transport> {
+    if singlepart && size > sizes.singlepart {
+        return Err(too_large(
+            path,
+            size,
+            sizes.singlepart,
+            "one request takes",
+            "Nothing was sent. Leave out `--singlepart` to send it in parts.",
+        ));
+    }
+    if singlepart || size <= sizes.part {
+        return Ok(Transport::Singlepart);
+    }
+    Ok(Transport::Multipart {
+        part: sizes.part,
+        parts: size.div_ceil(sizes.part),
+    })
+}
+
+fn too_large(path: &Path, size: u64, limit: u64, what: &str, fix: &str) -> anyhow::Error {
+    CliError::new(
+        FILE_TOO_LARGE,
+        format!(
+            "`{}` is {}, over the {} {what}",
+            path.display(),
+            mebibytes(size),
+            mebibytes_whole(limit)
+        ),
+    )
+    .with_remedy(Remedy::default().with_fix(fix))
+    .into()
 }
 
 /// One upload to a datasource that exists.
@@ -320,7 +458,12 @@ pub(crate) struct Upload<'a> {
     pub path: &'a Path,
     /// From [`uploadable_size`].
     pub size: u64,
-    /// The start step's query, from [`singlepart`].
+    /// From [`transport`].
+    pub transport: Transport,
+    /// How many parts are sent at once.
+    pub concurrency: u32,
+    /// The start step's query besides its `type`: `--operation` and
+    /// `--branch`.
     pub params: Vec<(String, String)>,
     pub operation: UploadOperation,
     /// How long to wait for the ingestion, or `None` not to.
@@ -336,6 +479,57 @@ pub(crate) enum Sent {
     Waited(Value),
 }
 
+/// The requests [`send`] sends for `upload`, for a dry run. `query` carries
+/// the token.
+pub(crate) fn planned_upload(
+    steps: &Steps<'_>,
+    username: Option<&str>,
+    upload: &Upload<'_>,
+    query: &[(String, String)],
+) -> Result<Vec<Planned>> {
+    let id = upload.id;
+    let upload_url = executor::operation_url(steps.start, username, &[(ID_ARG, id)])?;
+    let start_query = |kind: &str| {
+        [
+            query.to_vec(),
+            vec![(TYPE_PARAM.to_string(), kind.to_string())],
+            upload.params.clone(),
+        ]
+        .concat()
+    };
+    let Transport::Multipart { part, parts } = upload.transport else {
+        return Ok(vec![Planned::new(
+            "POST",
+            &upload_url,
+            &start_query(SINGLEPART),
+        )
+        .file(upload.size)]);
+    };
+
+    let ids = [(ID_ARG, id), (UPLOAD_ID_ARG, UPLOAD_ID_PLACEHOLDER)];
+    let part_url = executor::operation_url(steps.part, username, &ids)?;
+    let commit_url = executor::operation_url(steps.commit, username, &ids)?;
+    let mut planned = vec![
+        Planned::new("POST", &upload_url, &start_query(MULTIPART)).note(&format!(
+            "starts the upload; its {parts} parts are then sent {} at once",
+            upload.concurrency
+        )),
+    ];
+    for number in 1..=parts {
+        let (offset, len) = Transport::range(part, number, upload.size);
+        let part_query = [
+            query.to_vec(),
+            vec![(PART_NUMBER_PARAM.to_string(), number.to_string())],
+        ]
+        .concat();
+        planned.push(Planned::new("POST", &part_url, &part_query).part(offset, len));
+    }
+    planned.push(
+        Planned::new("POST", &commit_url, query).note("every part's number and etag, as JSON"),
+    );
+    Ok(planned)
+}
+
 /// Sends the file and, given a limit, waits for its ingestion. Prints
 /// progress, and leaves the result to the caller.
 pub(crate) fn send(
@@ -347,6 +541,96 @@ pub(crate) fn send(
     mode: Mode,
     clock: &dyn wait::Clock,
 ) -> Result<Sent> {
+    let Upload { id, path, size, .. } = *upload;
+    let (flags, matches, username) = (sender.flags, sender.matches, sender.username);
+    let client = sender.client;
+
+    let (state, upload_id) = match upload.transport {
+        Transport::Singlepart => {
+            output::progress(&format!(
+                "Uploading {} ({})",
+                path.display(),
+                mebibytes(size)
+            ));
+            send_whole(sender, steps, upload, token, extra)?
+        }
+        Transport::Multipart { parts, .. } => {
+            output::progress(&format!(
+                "Uploading {} ({}) in {parts} parts, {} at once",
+                path.display(),
+                mebibytes(size),
+                upload.concurrency.min(parts as u32)
+            ));
+            send_parts(sender, steps, upload, token, extra, clock)?
+        }
+    };
+    let upload_id = upload_id.as_str();
+    let status_action = status_command(id, upload_id, username);
+
+    let (Some(limit), Some(_)) = (upload.limit, status_action.as_ref()) else {
+        return Ok(Sent::Answered(state));
+    };
+    if wait::upload_done(&state) {
+        return Ok(Sent::Answered(state));
+    }
+
+    let request = executor::StatusRequest {
+        client,
+        method: reqwest::Method::GET,
+        url: executor::operation_url(
+            steps.status,
+            username,
+            &[(ID_ARG, id), (UPLOAD_ID_ARG, upload_id)],
+        )?,
+        query: extra.to_vec(),
+        headers: vec![],
+        referer: flags.referer,
+        budget: http::budget(flags.timeout, Payload::Bounded),
+        debug: flags.debug,
+    };
+    let follow = Follow {
+        mode,
+        service: SERVICE,
+        limit,
+        what: format!("upload {upload_id}"),
+        resume: status_action.map(|action| format!("{action} --wait")),
+        already: Some(format!("upload {upload_id} was already committed")),
+        summary: |state| state["status"].as_str().map(String::from),
+        failed: |state| failure(state, None, None).is_some(),
+        debug: flags.debug,
+    };
+    let auth_fix = sender.auth_fix;
+    let delay = wait::server_delay(Some(&state), None);
+    let state = follow.wait(clock, &state, delay, |remaining| {
+        let remedy =
+            |status, text: &str| remedy::for_http(status, steps.status, matches, username, text);
+        // A refresh can take a request of its own. Its time comes off what is
+        // left, though the deadline can't cut it short.
+        let refreshing = Instant::now();
+        let current = token.current().map(String::from);
+        let remaining = remaining.saturating_sub(refreshing.elapsed());
+        match request.check(current.as_deref(), remaining, &remedy) {
+            Ok(reply) if wait::upload_done(&reply.body) => Check::Done(reply.body),
+            Ok(reply) => Check::Pending {
+                delay: wait::server_delay(Some(&reply.body), reply.retry_after.as_deref()),
+                state: reply.body,
+            },
+            Err(Check::Fatal(err)) => Check::Fatal(auth_fix(err)),
+            Err(check) => check,
+        }
+    })?;
+    Ok(Sent::Waited(state))
+}
+
+/// A singlepart upload: one request that sends the file and commits it.
+/// Returns the upload's state and id.
+fn send_whole(
+    sender: &Sender<'_>,
+    steps: &Steps<'_>,
+    upload: &Upload<'_>,
+    token: &mut Token<'_>,
+    extra: &[(String, String)],
+) -> Result<(Value, String)> {
     let Upload {
         id,
         path,
@@ -354,18 +638,23 @@ pub(crate) fn send(
         operation,
         ..
     } = *upload;
-    let (flags, matches, username) = (sender.flags, sender.matches, sender.username);
-    let client = sender.client;
+    let (flags, username) = (sender.flags, sender.username);
     let upload_url = executor::operation_url(steps.start, username, &[(ID_ARG, id)])?;
 
-    output::progress(&format!(
-        "Uploading {} ({})",
-        path.display(),
-        mebibytes(size)
-    ));
-    let upload_query = [with_token(token.current(), extra), upload.params.clone()].concat();
+    let upload_query = [
+        with_token(token.current(), extra),
+        vec![(TYPE_PARAM.to_string(), SINGLEPART.to_string())],
+        upload.params.clone(),
+    ]
+    .concat();
     let sent = Arc::new(AtomicU64::new(0));
-    let body = file_body(path, size, Arc::clone(&sent))?;
+    let body = file_body(
+        path,
+        0,
+        size,
+        &[Arc::clone(&sent)],
+        Arc::new(AtomicBool::new(false)),
+    )?;
     let meter = Meter::start(Arc::clone(&sent), size);
     let answer = sender.exchange(
         "POST",
@@ -425,9 +714,8 @@ pub(crate) fn send(
         err.body = Some(state);
         return Err(accepted_unreadable(err.into(), id));
     };
-    let upload_id = upload_id.as_str();
     let named = format!("Upload {upload_id}");
-    let status_action = status_command(id, upload_id, username);
+    let status_action = status_command(id, &upload_id, username);
 
     if let Some(err) = failure(&state, Some(id), username) {
         return Err(err);
@@ -456,60 +744,443 @@ pub(crate) fn send(
         )
         .into());
     }
+    Ok((state, upload_id))
+}
 
-    let (Some(limit), Some(_)) = (upload.limit, status_action.as_ref()) else {
-        return Ok(Sent::Answered(state));
+/// What became of one request for a part.
+struct PartSent {
+    number: u64,
+    attempt: u32,
+    /// The bytes this attempt counted toward the meter, taken back if it is
+    /// sent again.
+    counted: Arc<AtomicU64>,
+    answer: Result<Answer>,
+}
+
+/// A multipart upload: start it, send its parts, commit them. Returns the
+/// upload's state and id.
+fn send_parts(
+    sender: &Sender<'_>,
+    steps: &Steps<'_>,
+    upload: &Upload<'_>,
+    token: &mut Token<'_>,
+    extra: &[(String, String)],
+    clock: &dyn wait::Clock,
+) -> Result<(Value, String)> {
+    let Upload { id, path, size, .. } = *upload;
+    let Transport::Multipart { part, parts } = upload.transport else {
+        unreachable!("only a multipart upload is sent in parts");
     };
-    if wait::upload_done(&state) {
-        return Ok(Sent::Answered(state));
+    let (flags, username) = (sender.flags, sender.username);
+    let upload_id = start_multipart(sender, steps, upload, token, extra)?;
+    let ids = [(ID_ARG, id), (UPLOAD_ID_ARG, upload_id.as_str())];
+    let part_url = executor::operation_url(steps.part, username, &ids)?;
+    let commit_url = executor::operation_url(steps.commit, username, &ids)?;
+    let named = format!("Upload {upload_id}");
+
+    let sent = Arc::new(AtomicU64::new(0));
+    let meter = Meter::start(Arc::clone(&sent), size);
+    let concurrency = u64::from(upload.concurrency.max(1));
+    let sharing = concurrency.min(parts);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let etags = std::thread::scope(|scope| -> Result<BTreeMap<u64, String>> {
+        let (done, results) = mpsc::channel::<PartSent>();
+        let mut etags = BTreeMap::new();
+        let mut again: VecDeque<(u64, u32)> = VecDeque::new();
+        let (mut next, mut in_flight) = (1, 0);
+        let mut failed = None;
+        loop {
+            // Nothing new starts after a failure, and the parts in flight
+            // stop at their next read: their reader errs, and the request
+            // ends with it.
+            if failed.is_some() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            while failed.is_none()
+                && in_flight < concurrency
+                && (!again.is_empty() || next <= parts)
+            {
+                let (number, attempt) = again.pop_front().unwrap_or_else(|| {
+                    next += 1;
+                    (next - 1, 1)
+                });
+                let (offset, len) = Transport::range(part, number, size);
+                let query = [
+                    with_token(token.current(), extra),
+                    vec![(PART_NUMBER_PARAM.to_string(), number.to_string())],
+                ]
+                .concat();
+                let counted = Arc::new(AtomicU64::new(0));
+                let counters = [Arc::clone(&sent), Arc::clone(&counted)];
+                let cancel = Arc::clone(&cancel);
+                let (done, part_url) = (done.clone(), &part_url);
+                let client = sender.client;
+                scope.spawn(move || {
+                    let answer = file_body(path, offset, len, &counters, cancel).and_then(|body| {
+                        exchange(
+                            client,
+                            flags.debug,
+                            "POST",
+                            part_url,
+                            &query,
+                            Some((body, OCTET_STREAM)),
+                            // The parts in flight share the uplink.
+                            upload_budget(flags.timeout, len * sharing),
+                        )
+                    });
+                    let _ = done.send(PartSent {
+                        number,
+                        attempt,
+                        counted,
+                        answer,
+                    });
+                });
+                in_flight += 1;
+            }
+            if in_flight == 0 {
+                break;
+            }
+            let PartSent {
+                number,
+                attempt,
+                counted,
+                answer,
+            } = results.recv().expect("every part sends its result");
+            in_flight -= 1;
+            if failed.is_some() {
+                continue;
+            }
+            let (offset, len) = Transport::range(part, number, size);
+            let retry = match answer {
+                Ok(answer) if answer.is_success() => match part_etag(answer) {
+                    Ok(etag) => {
+                        etags.insert(number, etag);
+                        continue;
+                    }
+                    Err(err) => {
+                        failed = Some(err);
+                        continue;
+                    }
+                },
+                Ok(answer) => {
+                    let err = sender.failure(steps.part, &answer);
+                    if !retried_status(answer.status) {
+                        failed = Some(err);
+                        continue;
+                    }
+                    err
+                }
+                Err(err) => {
+                    // The file ran out under the request: sending it again
+                    // would only fail the same way.
+                    if let Some(now) = shorter_than(path, offset + len) {
+                        failed = Some(cut_short(path, size, now));
+                        continue;
+                    }
+                    err
+                }
+            };
+            if attempt >= ATTEMPTS {
+                failed = Some(retry);
+                continue;
+            }
+            sent.fetch_sub(counted.load(Ordering::Relaxed), Ordering::Relaxed);
+            if flags.debug {
+                eprintln!("[debug] part {number} failed, sending it again");
+            }
+            clock.sleep(backoff(attempt));
+            again.push_back((number, attempt + 1));
+        }
+        failed.map_or(Ok(etags), Err)
+    });
+    let etags = etags.map_err(|err| part_failed(err, &named))?;
+
+    // The parts hold the bytes there were at the start. Committing a file
+    // still being written would cut its last record off.
+    if let Some(now) = std::fs::metadata(path)
+        .map(|metadata| metadata.len())
+        .ok()
+        .filter(|now| *now != size)
+    {
+        return Err(CliError::new(
+            FILE_CHANGED,
+            format!(
+                "`{}` changed size during the upload, from {size} to {now} bytes",
+                path.display()
+            ),
+        )
+        .with_remedy(Remedy::default().with_fix(&format!(
+            "Nothing was ingested: {named} was not committed. Run the command again once the \
+             file is complete."
+        )))
+        .into());
     }
 
-    let request = executor::StatusRequest {
-        client,
-        method: reqwest::Method::GET,
-        url: executor::operation_url(
-            steps.status,
-            username,
-            &[(ID_ARG, id), ("uploadId", upload_id)],
-        )?,
-        query: extra.to_vec(),
-        headers: vec![],
-        referer: flags.referer,
-        budget: http::budget(flags.timeout, Payload::Bounded),
-        debug: flags.debug,
-    };
-    let follow = Follow {
-        mode,
-        service: SERVICE,
-        limit,
-        what: format!("upload {upload_id}"),
-        resume: status_action.map(|action| format!("{action} --wait")),
-        already: Some(format!("upload {upload_id} was already committed")),
-        summary: |state| state["status"].as_str().map(String::from),
-        failed: |state| failure(state, None, None).is_some(),
-        debug: flags.debug,
-    };
-    let auth_fix = sender.auth_fix;
-    let delay = wait::server_delay(Some(&state), None);
-    let state = follow.wait(clock, &state, delay, |remaining| {
-        let remedy =
-            |status, text: &str| remedy::for_http(status, steps.status, matches, username, text);
-        // A refresh can take a request of its own. Its time comes off what is
-        // left, though the deadline can't cut it short.
-        let refreshing = Instant::now();
-        let current = token.current().map(String::from);
-        let remaining = remaining.saturating_sub(refreshing.elapsed());
-        match request.check(current.as_deref(), remaining, &remedy) {
-            Ok(reply) if wait::upload_done(&reply.body) => Check::Done(reply.body),
-            Ok(reply) => Check::Pending {
-                delay: wait::server_delay(Some(&reply.body), reply.retry_after.as_deref()),
-                state: reply.body,
-            },
-            Err(Check::Fatal(err)) => Check::Fatal(auth_fix(err)),
-            Err(check) => check,
+    let state = commit(
+        sender,
+        steps,
+        upload,
+        token,
+        extra,
+        clock,
+        &upload_id,
+        &commit_url,
+        &etags,
+    );
+    drop(meter);
+    let state = state?;
+    if let Some(err) = failure(&state, Some(id), username) {
+        return Err(err);
+    }
+    Ok((state, upload_id))
+}
+
+/// Starts a multipart upload and returns its id. Nothing is ingested until
+/// the commit, so any failure here leaves nothing behind.
+fn start_multipart(
+    sender: &Sender<'_>,
+    steps: &Steps<'_>,
+    upload: &Upload<'_>,
+    token: &mut Token<'_>,
+    extra: &[(String, String)],
+) -> Result<String> {
+    let upload_url = executor::operation_url(steps.start, sender.username, &[(ID_ARG, upload.id)])?;
+    let query = [
+        with_token(token.current(), extra),
+        vec![(TYPE_PARAM.to_string(), MULTIPART.to_string())],
+        upload.params.clone(),
+    ]
+    .concat();
+    let answer = sender
+        .exchange(
+            "POST",
+            &upload_url,
+            &query,
+            None,
+            sender.budget(Payload::Bounded),
+        )
+        .map_err(|err| nothing_ingested(err, "Upload: "))?;
+    if !answer.is_success() {
+        return Err(nothing_ingested(
+            sender.failure(steps.start, &answer),
+            "Upload: ",
+        ));
+    }
+    let (http_status, request_id) = (answer.status, answer.request_id.clone());
+    let state = parse_state(answer).map_err(|err| nothing_ingested(err, "Upload: "))?;
+    match state["upload_id"].as_str().filter(|id| !id.is_empty()) {
+        Some(upload_id) => Ok(upload_id.to_string()),
+        None => {
+            let mut err = CliError::new(
+                UNEXPECTED_RESPONSE,
+                format!("The API answered {http_status} without an upload id"),
+            )
+            .with_request_id(request_id);
+            err.status = Some(http_status);
+            err.body = Some(state);
+            Err(nothing_ingested(err.into(), "Upload: "))
         }
-    })?;
-    Ok(Sent::Waited(state))
+    }
+}
+
+/// Commits a multipart upload's parts and returns its state. A commit that
+/// got no answer is sent again: if the first went through, the second gets a
+/// 409, and the upload's state is read instead.
+#[allow(clippy::too_many_arguments)]
+fn commit(
+    sender: &Sender<'_>,
+    steps: &Steps<'_>,
+    upload: &Upload<'_>,
+    token: &mut Token<'_>,
+    extra: &[(String, String)],
+    clock: &dyn wait::Clock,
+    upload_id: &str,
+    commit_url: &str,
+    etags: &BTreeMap<u64, String>,
+) -> Result<Value> {
+    let parts: Vec<Value> = etags
+        .iter()
+        .map(|(number, etag)| json!({ "part_number": number, "etag": etag }))
+        .collect();
+    let body = json!({ "parts": parts }).to_string();
+    let status_action = status_command(upload.id, upload_id, sender.username);
+    let named = format!("Upload {upload_id}");
+    for attempt in 1..=ATTEMPTS {
+        let query = with_token(token.current(), extra);
+        let answer = sender.exchange(
+            "POST",
+            commit_url,
+            &query,
+            Some((Body::from(body.clone()), JSON)),
+            sender.budget(Payload::Bounded),
+        );
+        let unanswered = match answer {
+            Ok(answer) if answer.is_success() => {
+                return parse_state(answer)
+                    .map_err(|err| committed_unreadable(err, &named, &status_action));
+            }
+            Ok(answer) if answer.status == 409 => {
+                return state_after_conflict(sender, steps, upload, token, extra, upload_id)
+                    .map_err(|err| {
+                        commit_unknown(
+                            err,
+                            &named,
+                            "The API answered the commit with a 409",
+                            &status_action,
+                        )
+                    });
+            }
+            Ok(answer) if retried_status(answer.status) => sender.failure(steps.commit, &answer),
+            Ok(answer) => {
+                let mut cli = cli_of(sender.failure(steps.commit, &answer));
+                cli.message = format!("{named}, commit: {}", cli.message);
+                return Err(with_fix(
+                    cli,
+                    "Nothing was ingested: the API refused the commit.",
+                ));
+            }
+            Err(err) => err,
+        };
+        if attempt == ATTEMPTS {
+            return Err(commit_unknown(
+                unanswered,
+                &named,
+                "The commit may have gone through",
+                &status_action,
+            ));
+        }
+        clock.sleep(backoff(attempt));
+    }
+    unreachable!("the last attempt returns")
+}
+
+/// The upload's state, read after a commit answered 409: the upload was
+/// already committed, or it failed.
+fn state_after_conflict(
+    sender: &Sender<'_>,
+    steps: &Steps<'_>,
+    upload: &Upload<'_>,
+    token: &mut Token<'_>,
+    extra: &[(String, String)],
+    upload_id: &str,
+) -> Result<Value> {
+    let url = executor::operation_url(
+        steps.status,
+        sender.username,
+        &[(ID_ARG, upload.id), (UPLOAD_ID_ARG, upload_id)],
+    )?;
+    let query = with_token(token.current(), extra);
+    let answer = sender.exchange("GET", &url, &query, None, sender.budget(Payload::Bounded))?;
+    if !answer.is_success() {
+        return Err(sender.failure(steps.status, &answer));
+    }
+    parse_state(answer)
+}
+
+/// Seconds before sending a part or the commit again: 2, then 4.
+fn backoff(attempt: u32) -> Duration {
+    Duration::from_secs(2u64.pow(attempt))
+}
+
+/// Answers worth sending the same request again for.
+fn retried_status(status: u16) -> bool {
+    status == 429 || status >= 500
+}
+
+/// A part's `etag`, which the commit lists.
+fn part_etag(answer: Answer) -> Result<String> {
+    let (http_status, request_id) = (answer.status, answer.request_id.clone());
+    let body = parse_state(answer)?;
+    match body["etag"].as_str().filter(|etag| !etag.is_empty()) {
+        Some(etag) => Ok(etag.to_string()),
+        None => {
+            let mut err = CliError::new(
+                UNEXPECTED_RESPONSE,
+                format!("The API answered {http_status} without the part's etag"),
+            )
+            .with_request_id(request_id);
+            err.status = Some(http_status);
+            err.body = Some(body);
+            Err(err.into())
+        }
+    }
+}
+
+fn cli_of(err: anyhow::Error) -> CliError {
+    match err.downcast::<CliError>() {
+        Ok(cli) => cli,
+        Err(err) => CliError::new("request_failed", err.to_string()),
+    }
+}
+
+/// After any fix already there, such as the token's, or a 429's advice to
+/// back off and retry.
+fn with_fix(mut cli: CliError, fix: &str) -> anyhow::Error {
+    cli.fix = Some(match cli.fix.take() {
+        Some(earlier) => format!("{earlier} {fix}"),
+        None => fix.to_string(),
+    });
+    cli.into()
+}
+
+/// A failure before anything was committed.
+fn nothing_ingested(err: anyhow::Error, prefix: &str) -> anyhow::Error {
+    let mut cli = cli_of(err);
+    cli.message = format!("{prefix}{}", cli.message);
+    with_fix(cli, "Nothing was ingested.")
+}
+
+/// A part that failed, after any retries: the upload was never committed.
+fn part_failed(err: anyhow::Error, named: &str) -> anyhow::Error {
+    let mut cli = cli_of(err);
+    if cli.code == FILE_CHANGED {
+        return cli.into();
+    }
+    cli.message = format!("{named}, sending a part: {}", cli.message);
+    with_fix(
+        cli,
+        "Nothing was ingested: the upload was never committed. Running the command again \
+         starts a new upload.",
+    )
+}
+
+/// A commit whose outcome is unknown: the upload may have been committed.
+fn commit_unknown(
+    err: anyhow::Error,
+    named: &str,
+    what: &str,
+    status_action: &Option<String>,
+) -> anyhow::Error {
+    let mut cli = cli_of(err);
+    cli.message = format!("{named}, commit: {}", cli.message);
+    // A token's advice stays; a generic "retry" is the wrong first move here.
+    if !matches!(cli.status, Some(401 | 403)) {
+        cli.fix = None;
+    }
+    let cli = cli.with_remedy(Remedy::default().with_action(status_action.clone()));
+    with_fix(
+        cli,
+        &format!(
+            "{what}, so the upload may be committed. Check its state before running the \
+             command again, which would start a new upload."
+        ),
+    )
+}
+
+/// A commit the API accepted with a body that couldn't be read.
+fn committed_unreadable(
+    err: anyhow::Error,
+    named: &str,
+    status_action: &Option<String>,
+) -> anyhow::Error {
+    let mut cli = cli_of(err);
+    cli.message = format!("{named}, commit: {}", cli.message);
+    let cli = cli.with_remedy(Remedy::default().with_action(status_action.clone()));
+    with_fix(
+        cli,
+        "The API accepted the commit, so the upload is committed. Check its state rather than \
+         running the command again, which would upload the data a second time.",
+    )
 }
 
 /// `username` is spelled out because it may have been typed rather than
@@ -706,25 +1377,56 @@ fn file_size(path: &Path) -> Result<u64> {
     Ok(metadata.len())
 }
 
-/// Streamed rather than read into memory, and cut at `size`: the length the
-/// request declares.
-fn file_body(path: &Path, size: u64, sent: Arc<AtomicU64>) -> Result<Body> {
-    let file = File::open(path).map_err(|e| unreadable(path, &e.to_string()))?;
-    let inner = file.take(size);
-    Ok(Body::sized(Counting { inner, sent }, size))
+/// The file's size now, if it is shorter than `end`.
+fn shorter_than(path: &Path, end: u64) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|metadata| metadata.len())
+        .filter(|now| *now < end)
+}
+
+/// `len` bytes of the file from `offset`, streamed rather than read into
+/// memory, and cut at `len`: the length the request declares. Each of
+/// `counters` counts what the request reads. Setting `cancel` ends the
+/// request at its next read.
+fn file_body(
+    path: &Path,
+    offset: u64,
+    len: u64,
+    counters: &[Arc<AtomicU64>],
+    cancel: Arc<AtomicBool>,
+) -> Result<Body> {
+    let mut file = File::open(path).map_err(|e| unreadable(path, &e.to_string()))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| unreadable(path, &e.to_string()))?;
+    let inner = file.take(len);
+    Ok(Body::sized(
+        Counting {
+            inner,
+            counters: counters.to_vec(),
+            cancel,
+        },
+        len,
+    ))
 }
 
 /// Counts the bytes the request has read from the file. That is a little
 /// ahead of what the API has received, by whatever the connection buffers.
 struct Counting<R> {
     inner: R,
-    sent: Arc<AtomicU64>,
+    counters: Vec<Arc<AtomicU64>>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl<R: Read> Read for Counting<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("another part of the upload failed"));
+        }
         let read = self.inner.read(buf)?;
-        self.sent.fetch_add(read as u64, Ordering::Relaxed);
+        for counter in &self.counters {
+            counter.fetch_add(read as u64, Ordering::Relaxed);
+        }
         Ok(read)
     }
 }
@@ -781,8 +1483,11 @@ fn draw_meter(sent: &AtomicU64, total: u64, stop: &AtomicBool) {
             return;
         }
         let bytes = sent.load(Ordering::Relaxed);
+        // A part sent again takes its bytes back off `sent`.
         if bytes >= total {
             all_sent_at.get_or_insert_with(Instant::now);
+        } else {
+            all_sent_at = None;
         }
         drawn = foreground;
         if foreground {
@@ -836,6 +1541,15 @@ fn unreadable(path: &Path, why: &str) -> anyhow::Error {
 
 pub(crate) fn mebibytes(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / MIB as f64)
+}
+
+/// A limit, which is a whole number of MiB in production but not in tests.
+fn mebibytes_whole(bytes: u64) -> String {
+    if bytes.is_multiple_of(MIB) {
+        format!("{} MiB", bytes / MIB)
+    } else {
+        format!("{bytes} bytes")
+    }
 }
 
 /// `svc` with every request sent to `base_url` instead.
@@ -922,39 +1636,15 @@ impl Sender<'_> {
         body: Option<(Body, &str)>,
         timeout: Duration,
     ) -> Result<Answer> {
-        if self.flags.debug {
-            eprintln!("[debug] {method} {}", executor::redacted_url(url, query));
-        }
-        let mut request: RequestBuilder = match method {
-            "GET" => self.client.get(url),
-            "PUT" => self.client.put(url),
-            _ => self.client.post(url),
-        }
-        .query(query)
-        .timeout(timeout);
-        if let Some((body, content_type)) = body {
-            request = request
-                .header(reqwest::header::CONTENT_TYPE, content_type)
-                .body(body);
-        }
-
-        let response =
-            http::send(request).map_err(|e| executor::transport_failure("Request failed", e))?;
-        let status = response.status().as_u16();
-        let request_id = executor::request_id(response.headers());
-        // The status says whether the request was accepted, which matters
-        // more to an upload than the body that failed to arrive.
-        let text = response.text().map_err(|e| {
-            let mut err = executor::transport_failure("Failed to read response", e)
-                .with_request_id(request_id.clone());
-            err.status = Some(status);
-            err
-        })?;
-        Ok(Answer {
-            status,
-            request_id,
-            text,
-        })
+        exchange(
+            self.client,
+            self.flags.debug,
+            method,
+            url,
+            query,
+            body,
+            timeout,
+        )
     }
 
     pub(crate) fn failure(&self, op: &Operation, answer: &Answer) -> anyhow::Error {
@@ -977,6 +1667,52 @@ impl Sender<'_> {
             _ => Remedy::default().with_doc(remedy::docs_for_service(SERVICE)),
         }
     }
+}
+
+/// [`Sender::exchange`], which the threads that send parts call: a `Sender`
+/// can't be shared between threads, since `auth_fix` isn't `Sync`.
+fn exchange(
+    client: &Client,
+    debug: bool,
+    method: &str,
+    url: &str,
+    query: &[(String, String)],
+    body: Option<(Body, &str)>,
+    timeout: Duration,
+) -> Result<Answer> {
+    if debug {
+        eprintln!("[debug] {method} {}", executor::redacted_url(url, query));
+    }
+    let mut request: RequestBuilder = match method {
+        "GET" => client.get(url),
+        "PUT" => client.put(url),
+        _ => client.post(url),
+    }
+    .query(query)
+    .timeout(timeout);
+    if let Some((body, content_type)) = body {
+        request = request
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(body);
+    }
+
+    let response =
+        http::send(request).map_err(|e| executor::transport_failure("Request failed", e))?;
+    let status = response.status().as_u16();
+    let request_id = executor::request_id(response.headers());
+    // The status says whether the request was accepted, which matters
+    // more to an upload than the body that failed to arrive.
+    let text = response.text().map_err(|e| {
+        let mut err = executor::transport_failure("Failed to read response", e)
+            .with_request_id(request_id.clone());
+        err.status = Some(status);
+        err
+    })?;
+    Ok(Answer {
+        status,
+        request_id,
+        text,
+    })
 }
 
 /// A request a dry run lists.
@@ -1007,6 +1743,15 @@ impl Planned {
     pub(crate) fn file(mut self, bytes: u64) -> Self {
         self.note = Some(format!("the whole file, {bytes} bytes"));
         self.bytes = Some(bytes);
+        self
+    }
+
+    fn part(mut self, offset: u64, len: u64) -> Self {
+        self.note = Some(format!(
+            "bytes {offset} to {} of the file, {len} bytes",
+            offset + len - 1
+        ));
+        self.bytes = Some(len);
         self
     }
 }
@@ -1254,6 +1999,58 @@ pub(crate) mod tests {
         auth_fix: &dyn Fn(anyhow::Error) -> anyhow::Error,
         timeout: Duration,
     ) -> Result<()> {
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        upload_sized(
+            svc,
+            path,
+            extra,
+            token,
+            auth_fix,
+            timeout,
+            (SIZES, crate::config::DEFAULT_UPLOAD_CONCURRENCY),
+            &clock,
+        )
+    }
+
+    /// Parts of [`PART`] bytes, the most [`TEST_SIZES`] allows in one request.
+    const PART: u64 = 10;
+    const TEST_SIZES: Sizes = Sizes {
+        singlepart: 30,
+        part: PART,
+        max: 100,
+    };
+
+    /// A multipart upload of `path` with [`TEST_SIZES`].
+    fn upload_in_parts(
+        svc: &ServiceSpec,
+        path: &Path,
+        extra: &[&str],
+        concurrency: u32,
+        clock: &crate::wait::tests::FakeClock,
+    ) -> Result<()> {
+        upload_sized(
+            svc,
+            path,
+            extra,
+            pk_test(),
+            &|err| err,
+            Duration::from_secs(20),
+            (TEST_SIZES, concurrency),
+            clock,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn upload_sized(
+        svc: &ServiceSpec,
+        path: &Path,
+        extra: &[&str],
+        token: Token<'_>,
+        auth_fix: &dyn Fn(anyhow::Error) -> anyhow::Error,
+        timeout: Duration,
+        sized: (Sizes, u32),
+        clock: &crate::wait::tests::FakeClock,
+    ) -> Result<()> {
         let mut argv = vec![
             "upload",
             "earthquakes",
@@ -1274,14 +2071,15 @@ pub(crate) mod tests {
             timeout: Some(timeout),
             referer: None,
         };
-        run(
+        run_sized(
             svc,
             &matches,
             token,
             auth_fix,
             flags,
             Mode::Json { pretty: false },
-            &crate::wait::tests::FakeClock::new(0.0),
+            clock,
+            sized,
         )
     }
 
@@ -1309,6 +2107,499 @@ pub(crate) mod tests {
             steps.flag_params().any(|param| param.name == "operation"),
             "--operation comes from the spec"
         );
+        assert!(
+            steps
+                .part
+                .query_params
+                .iter()
+                .any(|param| param.name == PART_NUMBER_PARAM && param.required),
+            "a part is sent with its number"
+        );
+    }
+
+    #[test]
+    fn a_file_that_fits_in_one_part_goes_up_in_one_request() {
+        let path = Path::new("f");
+        let one = |size, singlepart| transport(path, size, singlepart, SIZES).expect("in range");
+        assert_eq!(one(PART_SIZE_MIB * MIB, false), Transport::Singlepart);
+        assert_eq!(
+            one(PART_SIZE_MIB * MIB + 1, false),
+            Transport::Multipart {
+                part: PART_SIZE_MIB * MIB,
+                parts: 2
+            }
+        );
+        assert_eq!(
+            one(MAX_FILE_SIZE_MIB * MIB, false),
+            Transport::Multipart {
+                part: PART_SIZE_MIB * MIB,
+                parts: 11
+            }
+        );
+        assert_eq!(one(MAX_SINGLEPART_MIB * MIB, true), Transport::Singlepart);
+        let cli = cli_error(
+            transport(path, MAX_SINGLEPART_MIB * MIB + 1, true, SIZES).expect_err("too large"),
+        );
+        assert_eq!(cli.code, FILE_TOO_LARGE);
+        assert!(
+            cli.message.contains("over the 300 MiB one request takes"),
+            "{}",
+            cli.message
+        );
+        assert!(cli.fix.expect("a fix").contains("Leave out `--singlepart`"));
+    }
+
+    #[test]
+    fn a_dry_run_lists_every_part_and_the_commit() {
+        let svc = bundled();
+        let steps = Steps::of(&svc).expect("every step");
+        let upload = Upload {
+            id: "earthquakes",
+            path: Path::new("f"),
+            size: 25,
+            transport: transport(Path::new("f"), 25, false, TEST_SIZES).expect("in range"),
+            concurrency: 2,
+            params: vec![],
+            operation: UploadOperation::Append,
+            limit: None,
+        };
+        let query = with_token(Some("pk.test"), &[]);
+        let planned = planned_upload(&steps, Some("user"), &upload, &query).expect("URLs");
+        let lines = planned_lines(&planned);
+        assert_eq!(planned.len(), 5, "{lines}");
+        assert!(lines.contains("type=multipart"), "{lines}");
+        assert!(lines.contains("3 parts are then sent 2 at once"), "{lines}");
+        for (number, bytes) in [
+            (1, "bytes 0 to 9"),
+            (2, "bytes 10 to 19"),
+            (3, "bytes 20 to 24"),
+        ] {
+            assert!(lines.contains("/uploads/UPLOAD_ID?"), "{lines}");
+            assert!(
+                lines.contains(&format!("part_number={number}  ({bytes}")),
+                "{lines}"
+            );
+        }
+        assert!(lines.contains("/uploads/UPLOAD_ID/commit"), "{lines}");
+        let json = planned_json(&planned);
+        assert_eq!(json[3]["bytes"], 5);
+    }
+
+    const MULTIPART_ID: &str = "3fa85f64-5717-4562-b3fc-2c963f66afa6";
+
+    fn started() -> (&'static str, String) {
+        (
+            "200 OK",
+            format!(
+                r#"{{"upload_id":"{MULTIPART_ID}","upload_type":"multipart","status":"pending"}}"#
+            ),
+        )
+    }
+
+    fn part_ok(etag: &str) -> (&'static str, String) {
+        (
+            "200 OK",
+            format!(r#"{{"upload_id":"{MULTIPART_ID}","etag":"{etag}"}}"#),
+        )
+    }
+
+    fn committed() -> (&'static str, String) {
+        (
+            "202 Accepted",
+            format!(
+                r#"{{"upload_id":"{MULTIPART_ID}","upload_type":"multipart","status":"committed"}}"#
+            ),
+        )
+    }
+
+    fn part_number(seen: &Seen) -> u64 {
+        let (_, after) = seen.line.split_once("part_number=").expect("a part number");
+        after
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .and_then(|n| n.parse().ok())
+            .expect("a numeric part number")
+    }
+
+    fn commit_body(seen: &Seen) -> Value {
+        serde_json::from_slice(&seen.body).expect("a JSON commit body")
+    }
+
+    #[test]
+    fn a_file_over_one_part_goes_up_in_parts_and_is_committed() {
+        let (server, base_url) = serve(vec![
+            ok(),
+            started(),
+            part_ok("e1"),
+            part_ok("e2"),
+            part_ok("e3"),
+            committed(),
+        ]);
+        let path = file_of(25);
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        upload_in_parts(
+            &pointed_at(&base_url),
+            &path,
+            &["--operation", "overwrite"],
+            1,
+            &clock,
+        )
+        .expect("the upload succeeds");
+
+        let seen = server.join().expect("the server thread");
+        let file = std::fs::read(&path).expect("the test file");
+        let start = &seen[1].line;
+        assert!(
+            start.starts_with(&format!("POST {DATASOURCE}/uploads?")),
+            "{start}"
+        );
+        assert!(start.contains("type=multipart"), "{start}");
+        assert!(start.contains("operation=overwrite"), "{start}");
+        assert!(seen[1].body.is_empty());
+        for (i, range) in [(2, 0..10), (3, 10..20), (4, 20..25)] {
+            let line = &seen[i].line;
+            assert!(
+                line.starts_with(&format!("POST {DATASOURCE}/uploads/{MULTIPART_ID}?")),
+                "{line}"
+            );
+            assert_eq!(part_number(&seen[i]), (i - 1) as u64);
+            assert_eq!(seen[i].body, file[range]);
+        }
+        let commit = &seen[5];
+        assert!(commit
+            .line
+            .starts_with(&format!("POST {DATASOURCE}/uploads/{MULTIPART_ID}/commit?")));
+        assert!(commit.head.contains("content-type: application/json"));
+        assert_eq!(
+            commit_body(commit),
+            json!({"parts": [
+                {"part_number": 1, "etag": "e1"},
+                {"part_number": 2, "etag": "e2"},
+                {"part_number": 3, "etag": "e3"},
+            ]})
+        );
+        assert!(clock.slept.borrow().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn parts_sent_at_once_are_each_sent_whole_and_committed_in_order() {
+        let mut responses = vec![ok(), started()];
+        // The server answers in the order it accepts, which the parts race
+        // for: the i-th part it reads gets `e<i>`.
+        responses.extend((0..10).map(|i| part_ok(&format!("e{i}"))));
+        responses.push(committed());
+        let (server, base_url) = serve(responses);
+        let path = file_of(95);
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        upload_in_parts(&pointed_at(&base_url), &path, &[], 4, &clock)
+            .expect("the upload succeeds");
+
+        let seen = server.join().expect("the server thread");
+        let file = std::fs::read(&path).expect("the test file");
+        let mut numbers: Vec<u64> = seen[2..12].iter().map(part_number).collect();
+        for part in &seen[2..12] {
+            let number = part_number(part);
+            let start = ((number - 1) * PART) as usize;
+            let end = (start + PART as usize).min(file.len());
+            assert_eq!(part.body, file[start..end], "part {number}");
+        }
+        let mut expected: Vec<Value> = seen[2..12]
+            .iter()
+            .enumerate()
+            .map(|(i, part)| json!({"part_number": part_number(part), "etag": format!("e{i}")}))
+            .collect();
+        expected.sort_by_key(|part| part["part_number"].as_u64());
+        numbers.sort_unstable();
+        assert_eq!(numbers, (1..=10).collect::<Vec<u64>>());
+        assert_eq!(commit_body(&seen[12]), json!({ "parts": expected }));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_part_that_gets_no_answer_is_sent_again() {
+        let (server, base_url) = serve(vec![
+            ok(),
+            started(),
+            answer("503 Service Unavailable", "busy"),
+            (HANG_UP, String::new()),
+            part_ok("e1"),
+            part_ok("e2"),
+            committed(),
+        ]);
+        let path = file_of(15);
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        upload_in_parts(&pointed_at(&base_url), &path, &[], 1, &clock)
+            .expect("the upload succeeds");
+
+        let seen = server.join().expect("the server thread");
+        let numbers: Vec<u64> = seen[2..6].iter().map(part_number).collect();
+        assert_eq!(numbers, [1, 1, 1, 2]);
+        assert_eq!(seen[2].body, seen[4].body);
+        assert_eq!(
+            *clock.slept.borrow(),
+            [Duration::from_secs(2), Duration::from_secs(4)]
+        );
+        assert_eq!(
+            commit_body(&seen[6])["parts"][0],
+            json!({"part_number": 1, "etag": "e1"})
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_part_that_keeps_failing_ends_the_upload_uncommitted() {
+        let busy = || answer("503 Service Unavailable", "busy");
+        // No answer for a commit: one sent would fail to connect instead.
+        let (server, base_url) = serve(vec![ok(), started(), busy(), busy(), busy()]);
+        let path = file_of(15);
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        let cli = cli_error(
+            upload_in_parts(&pointed_at(&base_url), &path, &[], 1, &clock)
+                .expect_err("the part fails"),
+        );
+
+        assert_eq!(cli.status, Some(503));
+        assert!(
+            cli.message
+                .starts_with(&format!("Upload {MULTIPART_ID}, sending a part:")),
+            "{}",
+            cli.message
+        );
+        assert!(cli
+            .fix
+            .expect("a fix")
+            .contains("Nothing was ingested: the upload was never committed."));
+        assert_eq!(server.join().expect("the server thread").len(), 5);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_part_refused_while_others_are_in_flight_ends_the_upload_uncommitted() {
+        // No answer for a commit: one sent would fail to connect instead.
+        let (server, base_url) = serve(vec![
+            ok(),
+            started(),
+            answer("422 Unprocessable Entity", "not a format this API can read"),
+            part_ok("e"),
+        ]);
+        let path = file_of(20);
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        let cli = cli_error(
+            upload_in_parts(&pointed_at(&base_url), &path, &[], 2, &clock)
+                .expect_err("a part is refused"),
+        );
+
+        assert_eq!(cli.status, Some(422));
+        assert!(cli.fix.expect("a fix").contains("never committed"));
+        assert_eq!(server.join().expect("the server thread").len(), 4);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_cancelled_part_stops_at_its_next_read() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut body = Counting {
+            inner: &b"0123456789"[..],
+            counters: vec![],
+            cancel: Arc::clone(&cancel),
+        };
+        let mut chunk = [0; 4];
+        body.read_exact(&mut chunk)
+            .expect("a read before the cancel");
+        cancel.store(true, Ordering::Relaxed);
+        assert!(body.read(&mut chunk).is_err());
+    }
+
+    #[test]
+    fn parts_in_flight_share_the_upload_budget() {
+        let part = PART_SIZE_MIB * MIB;
+        assert_eq!(upload_budget(None, part), http::TRANSFER_TIMEOUT);
+        // Four 100 MiB parts at once at 1 Mbit/s.
+        assert_eq!(
+            upload_budget(None, part * 4),
+            Duration::from_secs(4 * part / SLOWEST_UPLINK_BYTES_PER_SECOND)
+        );
+    }
+
+    #[test]
+    fn a_commit_answered_409_for_a_failed_upload_is_upload_failed() {
+        let (server, base_url) = serve(vec![
+            ok(),
+            started(),
+            part_ok("e1"),
+            part_ok("e2"),
+            answer("409 Conflict", "Upload parts are no longer available"),
+            upload_state("failed"),
+        ]);
+        let path = file_of(15);
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        let cli = cli_error(
+            upload_in_parts(&pointed_at(&base_url), &path, &[], 1, &clock)
+                .expect_err("the upload failed"),
+        );
+
+        assert_eq!(cli.code, "upload_failed");
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_refused_part_is_not_sent_again() {
+        let (server, base_url) = serve(vec![
+            ok(),
+            started(),
+            part_ok("e1"),
+            answer("422 Unprocessable Entity", "not a format this API can read"),
+        ]);
+        let path = file_of(25);
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        let cli = cli_error(
+            upload_in_parts(&pointed_at(&base_url), &path, &[], 1, &clock)
+                .expect_err("the part is refused"),
+        );
+
+        assert_eq!(cli.status, Some(422));
+        assert!(cli.fix.expect("a fix").contains("Nothing was ingested"));
+        assert!(clock.slept.borrow().is_empty());
+        // The third part was never sent.
+        assert_eq!(server.join().expect("the server thread").len(), 4);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_commit_answered_409_reads_the_upload_state() {
+        let (server, base_url) = serve(vec![
+            ok(),
+            started(),
+            part_ok("e1"),
+            part_ok("e2"),
+            answer("409 Conflict", "Upload already committed"),
+            upload_state("processing"),
+        ]);
+        let path = file_of(15);
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        upload_in_parts(&pointed_at(&base_url), &path, &[], 1, &clock)
+            .expect("the upload was committed");
+
+        let seen = server.join().expect("the server thread");
+        assert!(seen[5]
+            .line
+            .starts_with(&format!("GET {DATASOURCE}/uploads/{MULTIPART_ID}?")));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_commit_that_gets_no_answer_is_sent_again() {
+        let (server, base_url) = serve(vec![
+            ok(),
+            started(),
+            part_ok("e1"),
+            part_ok("e2"),
+            (HANG_UP, String::new()),
+            committed(),
+        ]);
+        let path = file_of(15);
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        upload_in_parts(&pointed_at(&base_url), &path, &[], 1, &clock)
+            .expect("the second commit succeeds");
+
+        let seen = server.join().expect("the server thread");
+        assert_eq!(seen[4].body, seen[5].body);
+        assert_eq!(*clock.slept.borrow(), [Duration::from_secs(2)]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_commit_that_never_gets_an_answer_says_to_check_the_state() {
+        let (server, base_url) = serve(vec![
+            ok(),
+            started(),
+            part_ok("e1"),
+            part_ok("e2"),
+            (HANG_UP, String::new()),
+            (HANG_UP, String::new()),
+            (HANG_UP, String::new()),
+        ]);
+        let path = file_of(15);
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        let cli = cli_error(
+            upload_in_parts(&pointed_at(&base_url), &path, &[], 1, &clock).expect_err("no answer"),
+        );
+
+        assert!(cli.fix.expect("a fix").contains("may be committed"));
+        assert!(cli.next_actions.contains(&format!(
+            "mapbox db datasources upload-status earthquakes {MULTIPART_ID} --username user"
+        )));
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_refused_commit_says_nothing_was_ingested() {
+        let (server, base_url) = serve(vec![
+            ok(),
+            started(),
+            part_ok("e1"),
+            part_ok("e2"),
+            answer("400 Bad Request", "A listed part was never uploaded"),
+        ]);
+        let path = file_of(15);
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        let cli = cli_error(
+            upload_in_parts(&pointed_at(&base_url), &path, &[], 1, &clock).expect_err("refused"),
+        );
+
+        assert_eq!(cli.status, Some(400));
+        assert!(cli
+            .fix
+            .expect("a fix")
+            .contains("Nothing was ingested: the API refused the commit."));
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_file_that_grew_while_its_parts_were_sent_is_not_committed() {
+        let path = file_of(15);
+        let growing = path.clone();
+        // No answer for a commit: one sent would fail to connect instead.
+        let (server, base_url) = serve_with(
+            vec![ok(), started(), part_ok("e1"), part_ok("e2")],
+            move |n| {
+                if n == 3 {
+                    let mut file = std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&growing)
+                        .expect("the test file");
+                    file.write_all(b"more").expect("append to the test file");
+                }
+            },
+        );
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        let cli = cli_error(
+            upload_in_parts(&pointed_at(&base_url), &path, &[], 1, &clock).expect_err("it grew"),
+        );
+
+        assert_eq!(cli.code, FILE_CHANGED);
+        assert!(cli.fix.expect("a fix").contains("was not committed"));
+        assert_eq!(server.join().expect("the server thread").len(), 4);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn singlepart_sends_a_file_over_one_part_in_one_request() {
+        let (server, base_url) = serve(vec![ok(), uploaded()]);
+        let path = file_of(25);
+        let clock = crate::wait::tests::FakeClock::new(0.0);
+        upload_in_parts(&pointed_at(&base_url), &path, &["--singlepart"], 4, &clock)
+            .expect("the upload succeeds");
+
+        let seen = server.join().expect("the server thread");
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].line.contains("type=singlepart"), "{}", seen[1].line);
+        assert_eq!(seen[1].body.len(), 25);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -1392,7 +2683,7 @@ pub(crate) mod tests {
         );
 
         assert_eq!(cli.code, FILE_TOO_LARGE);
-        assert!(cli.message.contains("over the 300 MiB"), "{}", cli.message);
+        assert!(cli.message.contains("over the 1024 MiB"), "{}", cli.message);
         let fix = cli.fix.unwrap_or_default();
         assert!(
             fix.contains("Split it")
@@ -1944,11 +3235,11 @@ pub(crate) mod tests {
         assert_eq!(upload_budget(None, 50 * MIB), http::TRANSFER_TIMEOUT);
         // 300 MiB at 1 Mbit/s.
         assert_eq!(
-            upload_budget(None, MAX_FILE_SIZE_MIB * MIB),
+            upload_budget(None, MAX_SINGLEPART_MIB * MIB),
             Duration::from_secs(2516)
         );
         let asked = Duration::from_secs(30);
-        assert_eq!(upload_budget(Some(asked), MAX_FILE_SIZE_MIB * MIB), asked);
+        assert_eq!(upload_budget(Some(asked), MAX_SINGLEPART_MIB * MIB), asked);
     }
 
     #[test]
@@ -1987,7 +3278,8 @@ pub(crate) mod tests {
         let sent = Arc::new(AtomicU64::new(0));
         let mut body = Counting {
             inner: &b"0123456789"[..],
-            sent: Arc::clone(&sent),
+            counters: vec![Arc::clone(&sent)],
+            cancel: Arc::new(AtomicBool::new(false)),
         };
         let mut chunk = [0; 4];
         body.read_exact(&mut chunk).unwrap();
